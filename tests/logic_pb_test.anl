@@ -26,7 +26,7 @@
           pb_schema_field_msg_id pb_schema_field_oneof pb_schema_msg_proto3))
   (import "../src/pb.anl"
     (only pb_msg_new pb_msg_free pb_msg_clear pb_decode pb_decode_with_limits
-          pb_encode pb_calc_size pb_field_count pb_field_number pb_field_type
+          pb_encode pb_encode_to_buffer pb_calc_size pb_field_count pb_field_number pb_field_type
           pb_field_is_unknown pb_field_u64 pb_field_i64 pb_field_f64
           pb_field_f32 pb_field_bytes pb_field_string pb_submsg pb_field_find
           pb_field_span_off pb_field_span_len pb_field_message_id
@@ -76,8 +76,17 @@
     (call assert_eq_i64 (call pb_field_i64 h (const u64 0)) (const i64 150))
     (call assert_eq_i64 (call pb_field_find h (const u32 2) (const u64 0)) (const i64 1))
     (call assert_eq_i64 (call pb_field_find h (const u32 3) (const u64 0)) (const i64 -1))
-    (call assert_eq_string (call hex_encode (call pb_encode h)) "08960110ffffffffffffffffff01")
+    (let enc_want (call pb_encode h))
+    (call assert_eq_string (call hex_encode enc_want) "08960110ffffffffffffffffff01")
     (call assert_eq_u64 (call pb_calc_size h) (const u64 14))
+    (let ebuf (bytes.new (const u64 32)))
+    (let eb1 (call pb_encode_to_buffer h ebuf))
+    (call assert_eq_u64 eb1 (const u64 14))
+    (call assert_eq_string (call hex_encode (bytes.slice_to_string ebuf (const u64 0) eb1)) "08960110ffffffffffffffffff01")
+    (let eb2 (call pb_encode_to_buffer h ebuf))
+    (call assert_eq_u64 eb2 (const u64 14))
+    (call assert_eq_string (call hex_encode (bytes.slice_to_string ebuf (const u64 0) eb2)) "08960110ffffffffffffffffff01")
+    (bytes.free ebuf)
     ;; Decode into the same handle (reuse).
     (let raw (call bytes_hex "08960110ffffffffffffffffff01"))
     (let dr (call pb_decode h raw))
@@ -161,6 +170,31 @@
     (call assert_true (ne sub (const i64 0)))
     (call assert_eq_string (call hex_encode (call pb_field_string ch (const u64 0))) "0807")
     (call pb_msg_free ch)
+    (println "p-flat")
+    (let flid (call pb_schema_find_msg schema "test.Inner"))
+    (let flh (call pb_msg_new schema flid))
+    (call assert_true (call pb_set_i64 flh (const u32 1) (const i64 7)))
+    (call assert_true (call pb_set_string flh (const u32 2) "bench"))
+    (call assert_true (call pb_set_bytes flh (const u32 4) "abcdefghijklmnop"))
+    (let flwant (call pb_encode flh))
+    (let flbuf (bytes.new (const u64 64)))
+    (let fln1 (call pb_encode_to_buffer flh flbuf))
+    (call assert_eq_u64 fln1 (str.len flwant))
+    (call assert_eq_string (call hex_encode (bytes.slice_to_string flbuf (const u64 0) fln1))
+                           (call hex_encode flwant))
+    (let fln2 (call pb_encode_to_buffer flh flbuf))
+    (call assert_eq_u64 fln2 (str.len flwant))
+    (call assert_eq_string (call hex_encode (bytes.slice_to_string flbuf (const u64 0) fln2))
+                           (call hex_encode flwant))
+    ;; Mutating the handle must invalidate the cached buffer size.
+    (call assert_true (call pb_set_bytes flh (const u32 4) "xyz"))
+    (let flwant2 (call pb_encode flh))
+    (let fln3 (call pb_encode_to_buffer flh flbuf))
+    (call assert_eq_u64 fln3 (str.len flwant2))
+    (call assert_eq_string (call hex_encode (bytes.slice_to_string flbuf (const u64 0) fln3))
+                           (call hex_encode flwant2))
+    (bytes.free flbuf)
+    (call pb_msg_free flh)
     (println "p-deep")
     ;; DeepChain recursion limit: 101 nested messages rejected at default depth 100.
     (let did (call pb_schema_find_msg schema "test.DeepChain"))
