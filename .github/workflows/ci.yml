@@ -148,7 +148,10 @@ jobs:
       - name: Protobuf and gRPC differential tests
         run: |
           cd angrpc-src
-          make PROTOBUF_DIR="$GITHUB_WORKSPACE/proto-shim" pb-test grpc-test
+          make ANLANGC="$GITHUB_WORKSPACE/compiler/build/anlangc" \
+            ANLANG_STD="$GITHUB_WORKSPACE/compiler/anlang/lib/std" \
+            PROTOBUF_DIR="$GITHUB_WORKSPACE/proto-shim" \
+            pb-test grpc-test
 
   bench:
     name: Benchmark smoke (optional)
