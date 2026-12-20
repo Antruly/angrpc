@@ -1,0 +1,188 @@
+name: CI
+
+# Lanes are split by what a change can break:
+#
+#   - docs checks required repository files and relative Markdown links.
+#   - build-logic builds the AnLang compiler from Antruly/AnLangCode (with its
+#     anlang submodule), then checks and builds angrpc and runs the standalone
+#     AnLang logic suites.
+#   - protobuf-grpc installs a system protobuf toolchain and runs the protobuf
+#     and gRPC differential/spec suites. It is allowed to continue on error
+#     because reference versions may differ from the pinned 3.21.12 workspace
+#     snapshot; local validation is authoritative for those counts.
+
+on:
+  push:
+    branches: [master, main]
+  pull_request:
+    branches: [master, main, "release/*"]
+  schedule:
+    - cron: "43 2 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.event_name == 'schedule' && 'nightly' || 'feedback' }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  docs:
+    name: Documentation and repository files
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Verify required repository files and links
+        run: |
+          python3 - <<'PY'
+          import re, sys
+          from pathlib import Path
+          root = Path(".")
+          for name in ["LICENSE", "README.md", "README.zh-CN.md", "CONTRIBUTING.md",
+                       "SECURITY.md", "CODE_OF_CONDUCT.md", "GOVERNANCE.md",
+                       "DISCLAIMER.md", "AGENTS.md", "THIRD_PARTY_NOTICES.md",
+                       "CHANGELOG.md", "docs/COMPLIANCE.md", "docs/BENCHMARKS.md"]:
+              assert (root / name).is_file() and (root / name).stat().st_size > 0, f"missing {name}"
+          for md in list(root.glob("*.md")) + list((root / "docs").glob("*.md")):
+              text = md.read_text()
+              for target in re.findall(r"\]\(([^)#\s]+)(?:#[^)]*)?\)", text):
+                  if target.startswith(("http://", "https://", "mailto:")):
+                      continue
+                  path = (md.parent / target).resolve()
+                  if not path.exists():
+                      print(f"broken link in {md}: {target}")
+                      sys.exit(1)
+          print("docs and repository files ok")
+          PY
+
+  build-logic:
+    name: Build and AnLang logic tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      CC: clang
+      CXX: clang++
+    steps:
+      - name: Check out angrpc
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: angrpc-src
+      - name: Check out the AnLang compiler with its standard library
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: Antruly/AnLangCode
+          path: compiler
+          submodules: recursive
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y \
+            clang build-essential binutils python3 zlib1g-dev
+      - name: Build anlangc
+        run: make -C compiler -j2 CC=clang
+      - name: Check and build angrpc
+        run: |
+          make -C angrpc-src -j2 CC=clang CXX=clang++ \
+            ANLANGC="$GITHUB_WORKSPACE/compiler/build/anlangc" \
+            ANLANG_STD="$GITHUB_WORKSPACE/compiler/anlang/lib/std" \
+            check build
+      - name: AnLang logic tests
+        run: |
+          cd angrpc-src
+          ./build/logic_test
+          ./build/logic_pb_test
+
+  protobuf-grpc:
+    name: Protobuf and gRPC differential tests (optional reference)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    continue-on-error: true
+    env:
+      CC: clang
+      CXX: clang++
+    steps:
+      - name: Check out angrpc
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: angrpc-src
+      - name: Check out the AnLang compiler with its standard library
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: Antruly/AnLangCode
+          path: compiler
+          submodules: recursive
+      - name: Install build and reference dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y \
+            clang build-essential binutils python3 python3-protobuf \
+            protobuf-compiler libprotobuf-dev zlib1g-dev
+      # The Makefile and testutil expect the workspace layout
+      # $PROTOBUF_DIR/usr/{bin,include,lib}; point it at system packages.
+      - name: Create protobuf reference shim
+        run: |
+          shim="$PWD/proto-shim/usr"
+          mkdir -p "$shim/bin" "$shim/lib"
+          ln -s /usr/bin/protoc "$shim/bin/protoc"
+          ln -s /usr/include "$shim/include"
+          ln -s /usr/lib/x86_64-linux-gnu "$shim/lib/x86_64-linux-gnu"
+          ln -s /usr/lib/python3/dist-packages "$shim/lib/python3/dist-packages"
+      - name: Build anlangc and angrpc
+        run: |
+          make -C compiler -j2 CC=clang
+          make -C angrpc-src -j2 CC=clang CXX=clang++ \
+            ANLANGC="$GITHUB_WORKSPACE/compiler/build/anlangc" \
+            ANLANG_STD="$GITHUB_WORKSPACE/compiler/anlang/lib/std" \
+            PROTOBUF_DIR="$GITHUB_WORKSPACE/proto-shim" \
+            check build schemas pb-oracle
+      - name: Protobuf and gRPC differential tests
+        run: |
+          cd angrpc-src
+          make PROTOBUF_DIR="$GITHUB_WORKSPACE/proto-shim" pb-test grpc-test
+
+  bench:
+    name: Benchmark smoke (optional)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    continue-on-error: true
+    env:
+      CC: clang
+      CXX: clang++
+    steps:
+      - name: Check out angrpc
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: angrpc-src
+      - name: Check out the AnLang compiler with its standard library
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: Antruly/AnLangCode
+          path: compiler
+          submodules: recursive
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y \
+            clang build-essential binutils python3 protobuf-compiler \
+            libprotobuf-dev zlib1g-dev
+      - name: Create protobuf reference shim
+        run: |
+          shim="$PWD/proto-shim/usr"
+          mkdir -p "$shim/bin" "$shim/lib"
+          ln -s /usr/bin/protoc "$shim/bin/protoc"
+          ln -s /usr/include "$shim/include"
+          ln -s /usr/lib/x86_64-linux-gnu "$shim/lib/x86_64-linux-gnu"
+          ln -s /usr/lib/python3/dist-packages "$shim/lib/python3/dist-packages"
+      - name: Build and run benchmark
+        run: |
+          make -C compiler -j2 CC=clang
+          make -C angrpc-src -j2 CC=clang CXX=clang++ \
+            ANLANGC="$GITHUB_WORKSPACE/compiler/build/anlangc" \
+            ANLANG_STD="$GITHUB_WORKSPACE/compiler/anlang/lib/std" \
+            PROTOBUF_DIR="$GITHUB_WORKSPACE/proto-shim" \
+            build-bench
+          cd angrpc-src
+          ROUNDS=3 REPEATS=1 ./tests/bench/run_bench.sh

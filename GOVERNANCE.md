@@ -6,9 +6,9 @@ document says who decides what, and what evidence a decision needs.
 ## Roles
 
 **Maintainer.** Merges to the default branch, publishes releases, and holds the
-final say on parser semantics, the compliance whitelist, and benchmark scope.
-The maintainer is the only role that can approve a change to the llhttp
-whitelist, the error classification, or a new external dependency.
+final say on protocol semantics, compliance classification, and benchmark
+scope. The maintainer is the only role that can approve a change to classified
+compliance differences, error codes, or a new external dependency.
 
 **Contributor.** Anyone who opens an issue, a design discussion, or a pull
 request. Contributors do not need permission to propose; the proposal gate is on
@@ -23,7 +23,7 @@ become maintainers.
 
 | Kind of change | Repository |
 | --- | --- |
-| angrpc parser, chunked decoder, API, compliance tests, benchmarks and repository rules | This repository |
+| angrpc protobuf codec, schema loader, gRPC protocol layer, API, tests, benchmarks and repository rules | This repository |
 | AnLang language syntax/semantics, standard library, compiler (`anlangc`), LLVM backend | [Antruly/AnLangCode](https://github.com/Antruly/AnLangCode) / [Antruly/AnLang](https://github.com/Antruly/AnLang) |
 
 The AnLang compiler and standard library are external inputs consumed as a
@@ -35,10 +35,10 @@ test or benchmark pass; missing primitives are documented as limitations.
 | Decision | Process |
 | --- | --- |
 | Bug fix, documentation, test | A pull request. The maintainer reviews and merges. |
-| New parser/decoder feature or API change | A pull request with logic, vector, split and differential evidence. |
-| New llhttp whitelist category or compliance rule change | A design discussion, RFC citation, and a matching update to `tests/compliance.py` and `docs/COMPLIANCE.md`. |
+| New protocol feature or API change | A pull request with logic, differential, and split-invariance evidence where applicable. |
+| New compliance classification or error-code change | A design discussion, authority citation (protobuf spec/libprotobuf or gRPC specification), and a matching update to tests and `docs/COMPLIANCE.md`. |
 | New external dependency or benchmark tool | A design discussion and an explicit maintainer scope decision; development-only references must not be vendored. |
-| Change to error codes or `parse_result` layout | A design discussion, tests updated, and migration notes in `CHANGELOG.md`. |
+| Change to error codes or result-struct layouts | A design discussion, tests updated, and migration notes in `CHANGELOG.md`. |
 | Breaking change | The same as above, plus a `!` marker and migration notes in the changelog. |
 
 ## Decision standards
@@ -48,14 +48,14 @@ A decision — approval, rejection, or deferral — is expected to rest on:
 - **Evidence.** Which claims were observed by a real run, which were derived
   from the source, and which remain unknown. "Should work" is not a result.
   Differential tests must show zero unexpected differences, and benchmark
-  claims must cite the measured conditions and instruction counts where
-  applicable.
-- **Strictness and scope fit.** Whether the change preserves RFC 9112 strict
-  parsing, the verilith-http 0.1.0 strict-mode baseline, and the documented
-  llhttp compatibility policy.
-- **Honesty about gaps.** Missing compiler primitives, sub-2× performance
+  claims must cite the measured conditions.
+- **Scope and compatibility fit.** Whether the change preserves documented
+  protobuf wire semantics (including classified strictness differences), gRPC
+  HTTP/2 protocol semantics, and the sans-IO boundary (no sockets, TLS, HTTP/2
+  transport, or event loop).
+- **Honesty about gaps.** Missing compiler primitives, unmet performance
   targets, or unsupported edge cases must be documented instead of hidden by
-  changing the benchmark or deleting a message.
+  changing the benchmark, deleting a test, or narrowing the claimed scope.
 
 A change that passes tests but claims coverage of an untested path is not
 approvable.
@@ -71,9 +71,9 @@ maintainer, and the reasoning is recorded either way.
 ## Fail-closed default
 
 When a scope, security, or compliance question is unresolved, the answer is
-**no** — do not merge, do not whitelist, do not ship. Narrow the change or leave
-it pending. Unresolved questions are recorded as unknowns rather than converted
-into assumptions.
+**no** — do not merge, do not classify/whitelist, do not ship. Narrow the
+change or leave it pending. Unresolved questions are recorded as unknowns
+rather than converted into assumptions.
 
 ## Releases
 

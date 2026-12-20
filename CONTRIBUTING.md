@@ -1,10 +1,11 @@
 # Contributing to angrpc
 
 angrpc welcomes focused bug fixes, protobuf/gRPC protocol correctness tests,
-compliance vector additions, documentation improvements, and SIMD/performance
-work that keeps the protobuf wire and gRPC HTTP/2 semantics unchanged. For changes to the
-public API, error classification, or benchmark methodology, open an issue or
-design discussion first so the direction is agreed before the code.
+compliance vector additions, documentation improvements, and AnLang-level
+performance work that keeps the protobuf wire and gRPC HTTP/2 semantics
+unchanged. For changes to the public API, error codes, or benchmark
+methodology, open an issue or design discussion first so the direction is
+agreed before the code.
 
 angrpc follows the same AI-first, human-gate model as the AnLang repositories:
 agents are first-class tools, but a human owner is responsible for every change
@@ -15,52 +16,50 @@ and its validation evidence.
 Requirements:
 
 - the AnLang toolchain (`anlangc` plus the standard library), typically from
-  the workspace snapshot under `angrpc-refs/toolchain/` or a checkout of
+  the workspace snapshot under `wsrpc-refs/toolchain/` or a checkout of
   [Antruly/AnLangCode](https://github.com/Antruly/AnLangCode) with its `anlang`
   submodule;
-- `clang` and GNU Make;
-- Python 3 for the test harnesses;
-- optional: Rust/Cargo + `verilith-http 0.1.0` for the differential suites,
-  `picohttpparser` for benchmarks, and protobuf C++ / Python oracle 9.5.0 sources for the protobuf C++ / Python oracle
-  oracle.
+- `clang`/`clang++` and GNU Make;
+- Python 3.12 for the test harnesses;
+- optional development references for protobuf differential tests and
+  benchmarks: protobuf 3.21.12 (`protoc`, libprotobuf C++ headers/libraries,
+  Python `google.protobuf` packages; the workspace snapshot lives under
+  `wsrpc-refs/protobuf/usr/`).
 
 The Makefile accepts overrides:
 
 ```sh
 make ANLANGC=/path/to/anlangc ANLANG_STD=/path/to/std check
 make ANLANGC=/path/to/anlangc ANLANG_STD=/path/to/std build
-./tests/run_tests.sh
-make bench PICO_DIR=/path/to/picohttpparser
-make protobuf C++ / Python oracle-oracle protobuf C++ / Python oracle-diff LLHTTP_DIR=/path/to/protobuf C++ / Python oracle
+make PROTOBUF_DIR=/path/to/protobuf PROTOC=/path/to/protoc \
+     PYTHON=/usr/bin/python3.12 schemas pb-oracle
+./tests/bench/run_bench.sh
 ```
 
 Common checks:
 
 ```sh
-make check                 # anlangc check on src/main.anl, logic_test, bench
-make build                 # build/angrpc and build/logic_test
-./tests/run_tests.sh       # logic, vectors, diff, split, protobuf C++ / Python oracle diff
-make diff-test             # verilith differential only
-make split-test            # split-invariance tests only
-make protobuf C++ / Python oracle-diff           # protobuf C++ / Python oracle 9.5.0 oracle differential only
-make bench                 # five-column alternating benchmark
+make check                 # anlangc check on src + test/bench drivers
+make build                 # build/angrpc, logic tests, pb/grpc drivers
+make test                  # logic_test, logic_pb_test, pb_test.py, grpc_test.py
+make pb-test               # protobuf differential vs libprotobuf/Python
+make grpc-test             # gRPC framing/status/call differential/spec tests
+make bench                 # alternating libprotobuf C++ vs angrpc benchmark
 ```
 
-The verilith differential requires the Rust tool
-(`build/cargo-diff/release/verilith-diff`) built from a local `verilith-http`
-checkout. If it is unavailable, `tests/diff_test.py` and `tests/split_test.py`
-report a skip rather than failing, and CI runs the standalone logic and vector
-tests. Likewise, `protobuf C++ / Python oracle_diff.py` skips when the oracle binary is unavailable;
-CI has an optional lane that builds protobuf C++ / Python oracle from source and runs it.
+All binaries and Python runs should be executed with a virtual-memory cap
+(`ulimit -v`, ≤4 GiB) and timeouts; keep test messages ≤1 MiB so the harnesses
+never approach the host memory limit.
 
 ## Reporting issues
 
-Include the actual result, the shortest reproduction (message bytes plus whether
-you used the request, response, streaming or chunked API), the AnLang compiler
-version (`anlangc --version`), OS/architecture, clang version, and any relevant
-`parse_result` / chunked result fields. For compliance differences, state which
-baseline (RFC 9112, verilith-http 0.1.0 strict mode, or protobuf C++ / Python oracle 9.5.0 strict
-mode) you compared against and include the exact input bytes.
+Include the actual result, the shortest reproduction (the schema/descriptor,
+message type, exact protobuf message bytes or gRPC frame/metadata bytes and
+which API was used), the AnLang compiler version (`anlangc --version`),
+OS/architecture, clang version, and any relevant decode/encode/status/error
+codes. For compliance differences, state which authority you compared against
+(protobuf 3.21.12 C++/Python, the gRPC specification, or a documented
+deviation in `docs/COMPLIANCE.md`) and include the exact input bytes.
 
 Never claim that a test or benchmark ran if it did not; paste commands and
 observed output, and explicitly mark skipped checks.
@@ -71,38 +70,40 @@ observed output, and explicitly mark skipped checks.
   characters.
 - Commit subjects and PR titles use Conventional Commits:
   `type(scope): imperative outcome`, for example
-  `fix(chunked): reject chunk extensions with bare CRLF`.
+  `fix(pb): preserve unknown proto2 enum fields`.
   Allowed types: `feat`, `fix`, `docs`, `refactor`, `perf`, `test`, `build`,
   `ci`, `chore`, `revert`.
 - Do not add assistant or tool names as co-authors in commits, PR bodies or
   documentation. Sign commits with your own identity.
-- Do not weaken or delete a test to make a change pass. New behavior needs a
-  regression test; changed expected vectors must be justified against RFC 9112
-  or a documented compliance category.
-- Update `docs/COMPLIANCE.md` and `tests/compliance.py` together when adding a
-  new protobuf C++ / Python oracle whitelist category; every difference must remain classified.
+- Do not weaken or delete a test to make a change pass. New behaviour needs a
+  regression test; changed expected results must be justified against
+  libprotobuf 3.21.12, the gRPC specification, or a documented compliance
+  category.
+- Update `docs/COMPLIANCE.md` together with `tests/pb_test.py` /
+  `tests/grpc_test.py` whenever coverage or a classified difference changes.
 - Update `docs/BENCHMARKS.md` and the benchmark tables in `README.md` /
   `README.zh-CN.md` when performance numbers or the benchmark protocol change.
   Lists and counts in the READMEs and docs must stay in sync with the tests.
 - Do not commit build outputs, caches, reference checkouts, or local absolute
   paths outside the documented Makefile defaults.
+- Do not `git push`; the maintainer controls remote publishing.
 
 ## Validation expectations
 
 Before requesting review, run the checks that cover your change and record the
 observed results. In particular:
 
-- parser/decoder changes: `make check build` and `./tests/run_tests.sh` (or the
-  applicable subsets if optional references are absent);
-- compliance tests: `make protobuf C++ / Python oracle-diff` when protobuf C++ / Python oracle sources are available;
-- performance changes: `make bench` with the 3×15-round setting documented in
-  `docs/BENCHMARKS.md`, plus repeatable instruction-count evidence (callgrind or
-  equivalent) if claiming a speedup.
+- wire/protobuf changes: `make check build` and `make pb-test` (plus
+  `logic_pb_test`); include `make test` when gRPC code is touched;
+- gRPC changes: `make check build` and `make grpc-test` (framing split and fuzz
+  suites must stay green);
+- compliance changes: update `docs/COMPLIANCE.md` and the relevant test suites;
+- performance changes: `make bench` with the 3 × 15-round setting documented in
+  `docs/BENCHMARKS.md`, and honest notes on any remaining gaps.
 
-The reference directories (`angrpc-refs/`, `AnLangCode/`, `anlang-fm/`) are
-read-only inputs. Do not modify the compiler or the reference implementations to
-make a test pass; report missing compiler primitives in the performance notes
-instead.
+The reference directories (`wsrpc-refs/`, `AnLangCode*`) are read-only inputs.
+Do not modify the compiler or the reference implementations to make a test
+pass; report missing compiler primitives in the performance notes instead.
 
 ## AI contribution policy
 
@@ -119,6 +120,5 @@ instead.
 By contributing, you agree that your contribution is licensed under the
 project's [MIT License](LICENSE) and that you have the right to submit it,
 including AI-assisted content you are responsible for. Development-only
-references (protobuf C++ / Python oracle, picohttpparser, verilith-http) remain under their upstream
-licences and are not redistributed here; see
-[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+references (protobuf/grpc tools) remain under their upstream licences and are
+not redistributed here; see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

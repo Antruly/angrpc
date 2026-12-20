@@ -1,0 +1,60 @@
+# Changelog
+
+All notable changes to angrpc are documented here. The format follows
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project follows
+semantic versioning; while pre-1.0, releases increment the minor version.
+Entries are generated from conventional commit subjects.
+
+## [Unreleased]
+
+### Added
+
+- Repository rules and documentation aligned with the AnLang repositories:
+  `README.md` / `README.zh-CN.md`, `CONTRIBUTING.md`, `CODE_OF_CONDUCT.md`,
+  `SECURITY.md`, `GOVERNANCE.md`, `DISCLAIMER.md`, `AGENTS.md`,
+  `THIRD_PARTY_NOTICES.md`, `docs/COMPLIANCE.md`, `docs/BENCHMARKS.md`, CI and
+  PR-title workflows.
+- Protobuf differential corpus and oracle: `tests/pb_test.py`,
+  `tests/pb_driver.anl`, `tests/cpp/pb_oracle.cpp`, `tests/proto/*.proto`
+  (proto3 scalars/complex/maps/oneof/messages and proto2 required/defaults/
+  groups/enums), comparing verdicts, fields and bytes against libprotobuf
+  3.21.12 C++ and Python protobuf, including 1 MiB payload cases.
+- gRPC protocol differential/spec suite: `tests/grpc_test.py` and
+  `tests/grpc_driver.anl` covering framing, compression, split-invariance,
+  fuzz, status/trailers/details, timeouts, percent-encoding, metadata
+  validation, and streaming call state machines.
+- AnLang logic suites: `tests/logic_test.anl` and `tests/logic_pb_test.anl`.
+- Benchmark harness: libprotobuf C++ (`tests/bench/bench_pb.cpp`) vs
+  angrpc `--cpu native`/`--cpu baseline` (`tests/bench/bench_angrpc.anl`),
+  3 × 15 alternating rounds with `taskset -c 0`, memory limits, and timeout.
+
+## [0.1.0] - 2026-12-20
+
+Initial public release of the pure-AnLang protobuf wire codec and sans-IO gRPC
+protocol layer.
+
+### Added
+
+- Protobuf wire codec: canonical varints (10-byte limit, overflow rejection,
+  negative int32 10-byte form), zigzag, fixed32/64, float/double, strings/bytes
+  with UTF-8 validation, length-delimited nested messages, groups, packed and
+  unpacked repeated fields, oneof, maps, enums, proto2 required/default
+  semantics, recursion-depth and message-size limits, and unknown-field
+  preservation.
+- `FileDescriptorSet` schema loader (`protoc --descriptor_set_out` `.pb`):
+  messages, fields, enums, oneofs, maps, packed options, proto3/proto2 syntax,
+  with canonical field-number sorting and reflection accessors.
+- Zero-copy message handles backed by `std::vec<u32>` records and reusable
+  encode buffers; `pb_decode`, `pb_encode`, `pb_calc_size`, field accessors,
+  submessage handles and `pb_set_*` / `pb_add_*` builders.
+- gRPC message framing: incremental 5-byte header parser, split-invariance,
+  compressed-flag/encoding consistency, frame/message size limits, gzip and
+  deflate decompression with size caps, event queue, and frame encoders.
+- gRPC semantics: request/response header validation, metadata flattening and
+  validation (including `-bin` base64), status/trailers parsing and resolution
+  (including trailers-only and HTTP-status fallback), percent-encoded
+  `grpc-message`, `grpc-status-details-bin` `google.rpc.Status` parsing,
+  `grpc-timeout` parse/format, and unary/streaming/bidi call state machines for
+  client and server roles.
+- Test CLI (`build/angrpc`) exposing protobuf round-trip/dump, frame
+  encode/parse, status, timeout and header validation commands.

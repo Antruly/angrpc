@@ -17,12 +17,14 @@ security contact. Include:
 
 - the affected revision;
 - operating system and architecture;
-- the affected component (`wire.anl`, `schema.anl`, `pb.anl`, `grpc_frame.anl`, `grpc_status.anl`, `grpc_call.anl`, or the test CLI);
-- impact, the exact message bytes or record stream that reproduces it, and any
-  suggested mitigation;
-- whether the issue is a parser crash/hang, incorrect framing decision,
-  smuggling-class acceptance, or a deviation from the documented RFC/llhttp
-  compliance rules.
+- the affected component (`wire.anl`, `schema.anl`, `pb.anl`, `grpc_frame.anl`,
+  `grpc_headers.anl`, `grpc_meta.anl`, `grpc_status.anl`, `grpc_call.anl`, or
+  the test CLI);
+- impact, the exact message bytes, descriptor set, or metadata/frame bytes that
+  reproduce it, and any suggested mitigation;
+- whether the issue is a parser crash/hang/out-of-memory, an incorrect gRPC
+  framing/status decision, acceptance of a malformed/over-limit message, or a
+  deviation from the documented compliance rules.
 
 Remove credentials, tokens, private paths, and unintended personal data from
 logs and sample inputs.
@@ -32,32 +34,32 @@ remediation and disclosure timing with the reporter.
 
 ## Security boundary
 
-angrpc is a parser library, not a server or sandbox.
+angrpc is a protocol library, not a server or sandbox.
 
 - **Inputs are untrusted bytes.** Parsing must be memory-safe and terminate on
-  adversarial, truncated, or malformed HTTP/1.x input. The differential corpora
-  and split tests cover malformed messages, obs-fold, bare LF/CR, conflicting
-  `Content-Length`/`Transfer-Encoding`, Host errors, chunk extensions, overflow
-  and chunked malformations.
-- **The library does not perform I/O.** It does not open sockets, files or
-  network connections, and does not allocate beyond the caller-supplied header
-  span vector growth (the CLI/test helpers additionally allocate result strings
-  and hash buffers).
-- **Callers own buffers.** Header name/value spans are byte offsets into the
-  input buffer; callers must keep that buffer alive while using `str.slice`
-  views. The chunked decoder mutates the caller's `std.vec` in place and treats
-  the leading `len` elements as encoded input.
-- **Limits are the caller's responsibility.** `max_headers` is configurable;
-  callers should bound input size, header count and body lengths for their
-  application. The parser reports a body framing result but does not consume or
-  buffer the body.
-- **Strict mode is intentional.** angrpc rejects several constructs llhttp
-  accepts (or vice versa); see [`docs/COMPLIANCE.md`](docs/COMPLIANCE.md) for the
-  exact documented deviations and RFC rationale. A difference that is not in the
-  whitelist is a bug.
-- **Development references are not runtime dependencies.** llhttp,
-  picohttpparser and verilith-http are used only for development-time
-  comparison and are not distributed with this repository. See
+  adversarial, truncated, or malformed protobuf/gRPC input. The differential
+  corpora and fuzz/split tests cover malformed varints, invalid wire types,
+  length overflows, invalid UTF-8, deep recursion, unknown fields, invalid
+  frames, compression bombs against size caps, bad base64, and malformed
+  metadata.
+- **The library does not perform network I/O.** It does not open sockets,
+  connect, or run an event loop. The CLI/test drivers and benchmark harnesses
+  read files/arguments and write stdout only.
+- **Callers own buffers and limits.** Zero-copy field spans point into the
+  input buffer or pinned internal strings; callers must keep referenced buffers
+  alive while using views. Frame size, message size, decompressed size, and
+  recursion depth limits are configurable; callers should choose limits
+  appropriate for their application.
+- **Compression.** gzip/deflate decompression uses the standard library zlib
+  bindings and enforces an output size cap; callers should still apply
+  application-level message-size limits.
+- **Strict mode is intentional.** angrpc rejects some inputs libprotobuf
+  accepts (for example >64-bit varints and invalid UTF-8 in proto2 strings);
+  see [`docs/COMPLIANCE.md`](docs/COMPLIANCE.md) for the documented deviations.
+  An unexpected difference is a bug.
+- **Development references are not runtime dependencies.** protobuf
+  (`protoc`, libprotobuf C++, Python packages) is used only for development-time
+  comparison/benchmarking and is not distributed with this repository. See
   [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
 ## Generated binaries
@@ -66,11 +68,9 @@ A native binary built from these sources with `anlangc build` is an ordinary
 executable linked against libc and whatever runtime libraries the AnLang
 toolchain uses. Treat it like any other compiled program: review the source it
 came from, and do not run binaries from untrusted sources. The test CLI is for
-differential testing and is not a hardened network service.
+manual/protocol testing and is not a hardened network service.
 
 ## Cryptography notice
 
-`src/sha256.anl` is a small pure-AnLang SHA-256 implementation used by the test
-CLI to hash decoded chunked bodies for differential comparison. It is not an
-audited cryptographic library and should not be used as a general-purpose
-security primitive.
+angrpc does not implement cryptography or TLS. Status details parsing handles
+base64 only as a transport encoding; it is not a security primitive.
