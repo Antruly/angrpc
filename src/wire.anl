@@ -12,10 +12,22 @@
   ;; ------------------------------------------------------------------
 
   (fn w_varint_get
+    (inline)
     (doc "Decode one unsigned 64-bit varint from s[pos:end]. Up to 10 bytes; overflow rejected.")
     (params (s string) (pos u64) (end u64))
     (ret pb_uint_result)
     (effects)
+    (if (lt pos end)
+      (do
+        (let b0 (cast wrap u64 (str.byte_at s pos)))
+        (if (lt b0 (const u64 128))
+          (do
+            (return (make pb_uint_result
+                      (field code (const i64 0))
+                      (field val b0)
+                      (field pos (add pos (const u64 1))))))
+          (do)))
+      (do))
     (let p pos)
     (let i (const u64 0))
     (let val (const u64 0))
@@ -54,6 +66,7 @@
               (field pos p))))
 
   (fn w_varint_size
+    (inline)
     (doc "Number of bytes in the canonical varint encoding of x (1..10).")
     (params (x u64))
     (ret u64)
@@ -70,6 +83,7 @@
     (return (const u64 10)))
 
   (fn w_varint_put
+    (inline)
     (doc "Append canonical varint bytes for x to a bytes buffer.")
     (params (hb i64) (x u64))
     (ret bool)
@@ -84,6 +98,7 @@
     (return ok))
 
   (fn w_varint_put_n
+    (inline)
     (doc "Append canonical varint bytes; caller discards the bool result.")
     (params (hb i64) (x u64))
     (ret unit)
@@ -97,6 +112,7 @@
   ;; ------------------------------------------------------------------
 
   (fn w_zigzag32_encode
+    (inline)
     (params (v i64))
     (ret u64)
     (effects)
@@ -106,6 +122,7 @@
     (return (cast wrap u64 z)))
 
   (fn w_zigzag32_decode
+    (inline)
     (params (u u32))
     (ret i64)
     (effects)
@@ -117,6 +134,7 @@
     (return (cast wrap i64 z)))
 
   (fn w_zigzag64_encode
+    (inline)
     (params (v i64))
     (ret u64)
     (effects)
@@ -125,6 +143,7 @@
     (return (bxor (shl u (const u64 1)) signmask)))
 
   (fn w_zigzag64_decode
+    (inline)
     (params (u u64))
     (ret i64)
     (effects)
@@ -136,6 +155,7 @@
   ;; ------------------------------------------------------------------
 
   (fn w_sext32
+    (inline)
     (params (u u64))
     (ret i64)
     (effects)
@@ -146,6 +166,7 @@
     (return (cast wrap i64 lo)))
 
   (fn w_i32_bits
+    (inline)
     (doc "Low 32 bits of v, sign-extended to 64 bits (canonical int32 varint bits).")
     (params (v i64))
     (ret u64)
@@ -157,6 +178,7 @@
     (return lo))
 
   (fn w_sint32_bits
+    (inline)
     (params (v i64))
     (ret u64)
     (effects)
@@ -167,18 +189,21 @@
   ;; ------------------------------------------------------------------
 
   (fn w_read_u32_le
+    (inline)
     (params (s string) (pos u64))
     (ret u32)
     (effects)
     (return (str.load_u32_le s pos)))
 
   (fn w_read_u64_le
+    (inline)
     (params (s string) (pos u64))
     (ret u64)
     (effects)
     (return (str.load_u64_le s pos)))
 
   (fn w_put_u32_le
+    (inline)
     (params (hb i64) (v u32))
     (ret unit)
     (effects alloc)
@@ -190,6 +215,7 @@
     (return (const unit)))
 
   (fn w_put_u64_le
+    (inline)
     (params (hb i64) (v u64))
     (ret unit)
     (effects alloc)
@@ -198,6 +224,7 @@
     (return (const unit)))
 
   (fn w_read_u32_be
+    (inline)
     (params (s string) (pos u64))
     (ret u32)
     (effects)
@@ -210,6 +237,7 @@
                       (bor (shl b2 (const u32 8)) b3)))))
 
   (fn w_put_u32_be
+    (inline)
     (params (hb i64) (v u32))
     (ret unit)
     (effects alloc)
@@ -225,6 +253,7 @@
   ;; ------------------------------------------------------------------
 
   (fn w_tag_valid_number
+    (inline)
     (params (field_no u64))
     (ret bool)
     (effects)
@@ -233,18 +262,21 @@
     (return (and (ge field_no (const u64 1)) (le field_no (const u64 536870911)))))
 
   (fn w_tag_number
+    (inline)
     (params (tag u64))
     (ret u64)
     (effects)
     (return (shr tag (const u64 3))))
 
   (fn w_tag_wire
+    (inline)
     (params (tag u64))
     (ret u32)
     (effects)
     (return (cast wrap u32 (band tag (const u64 7)))))
 
   (fn w_tag_make
+    (inline)
     (params (field_no u64) (wire u32))
     (ret u64)
     (effects)
@@ -253,6 +285,7 @@
   ;; Expected wire type for a FieldDescriptorProto.Type. Returns 0xFFFFFFFF
   ;; for group (start/end handled specially).
   (fn w_type_wire
+    (inline)
     (params (ty u32))
     (ret u32)
     (effects)
@@ -273,6 +306,7 @@
     (return (const u32 4294967295)))
 
   (fn w_type_packable
+    (inline)
     (params (ty u32))
     (ret bool)
     (effects)
@@ -292,12 +326,14 @@
   ;; ------------------------------------------------------------------
 
   (fn w_len_delim_size
+    (inline)
     (params (payload_len u64))
     (ret u64)
     (effects)
     (return (add (call w_varint_size payload_len) payload_len)))
 
   (fn w_tag_size
+    (inline)
     (params (field_no u64) (wire u32))
     (ret u64)
     (effects)

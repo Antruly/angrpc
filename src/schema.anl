@@ -50,15 +50,15 @@
   (fn s_enum_size (params) (ret u64) (effects) (return (const u64 8)))
   (fn s_eval_size (params) (ret u64) (effects) (return (const u64 4)))
 
-  (fn vg (params (v i64) (i u64)) (ret u32) (effects alloc)
+  (fn vg (inline) (params (v i64) (i u64)) (ret u32) (effects alloc)
     (return (vec.get_u32 v i (const u32 0))))
 
-  (fn vs (params (v i64) (i u64) (x u32)) (ret unit) (effects alloc)
+  (fn vs (inline) (params (v i64) (i u64) (x u32)) (ret unit) (effects alloc)
     (let ok (vec.set_u32 v i x))
     (drop ok)
     (return (const unit)))
 
-  (fn vp (params (v i64) (x u32)) (ret unit) (effects alloc)
+  (fn vp (inline) (params (v i64) (x u32)) (ret unit) (effects alloc)
     (let ok (vec.push_u32 v x))
     (drop ok)
     (return (const unit)))
@@ -88,27 +88,27 @@
   ;; Schema table accessors (final assembled handle)
   ;; ------------------------------------------------------------------
 
-  (fn pb_schema_msg_count (params (s i64)) (ret u64) (effects alloc)
+  (fn pb_schema_msg_count (inline) (params (s i64)) (ret u64) (effects alloc)
     (return (cast wrap u64 (call vg s (const u64 0)))))
-  (fn pb_schema_field_count_all (params (s i64)) (ret u64) (effects alloc)
+  (fn pb_schema_field_count_all (inline) (params (s i64)) (ret u64) (effects alloc)
     (return (cast wrap u64 (call vg s (const u64 1)))))
-  (fn pb_schema_enum_count (params (s i64)) (ret u64) (effects alloc)
+  (fn pb_schema_enum_count (inline) (params (s i64)) (ret u64) (effects alloc)
     (return (cast wrap u64 (call vg s (const u64 7)))))
-  (fn pb_schema_msg_table (params (s i64)) (ret u64) (effects alloc)
+  (fn pb_schema_msg_table (inline) (params (s i64)) (ret u64) (effects alloc)
     (return (cast wrap u64 (call vg s (const u64 9)))))
-  (fn pb_schema_field_table (params (s i64)) (ret u64) (effects alloc)
+  (fn pb_schema_field_table (inline) (params (s i64)) (ret u64) (effects alloc)
     (return (cast wrap u64 (call vg s (const u64 10)))))
-  (fn pb_schema_oneof_table (params (s i64)) (ret u64) (effects alloc)
+  (fn pb_schema_oneof_table (inline) (params (s i64)) (ret u64) (effects alloc)
     (return (cast wrap u64 (call vg s (const u64 11)))))
-  (fn pb_schema_enum_table (params (s i64)) (ret u64) (effects alloc)
+  (fn pb_schema_enum_table (inline) (params (s i64)) (ret u64) (effects alloc)
     (return (cast wrap u64 (call vg s (const u64 12)))))
-  (fn pb_schema_eval_table (params (s i64)) (ret u64) (effects alloc)
+  (fn pb_schema_eval_table (inline) (params (s i64)) (ret u64) (effects alloc)
     (return (cast wrap u64 (call vg s (const u64 13)))))
 
   (fn pb_schema_any_proto3 (params (s i64)) (ret bool) (effects alloc)
     (return (ne (call vg s (const u64 14)) (const u32 0))))
 
-  (fn s_msg_slot (params (s i64) (mid u64) (slot u64)) (ret u32) (effects alloc)
+  (fn s_msg_slot (inline) (params (s i64) (mid u64) (slot u64)) (ret u32) (effects alloc)
     (let base (call pb_schema_msg_table s))
     (return (call vg s (add base (add (mul mid (call s_msg_size)) slot)))))
   (fn s_msg_set (params (s i64) (mid u64) (slot u64) (x u32)) (ret unit) (effects alloc)
@@ -116,7 +116,7 @@
     (call vs s (add base (add (mul mid (call s_msg_size)) slot)) x)
     (return (const unit)))
 
-  (fn s_field_slot (params (s i64) (fidx u64) (slot u64)) (ret u32) (effects alloc)
+  (fn s_field_slot (inline) (params (s i64) (fidx u64) (slot u64)) (ret u32) (effects alloc)
     (let base (call pb_schema_field_table s))
     (return (call vg s (add base (add (mul fidx (call s_field_size)) slot)))))
   (fn s_field_set (params (s i64) (fidx u64) (slot u64) (x u32)) (ret unit) (effects alloc)
@@ -124,11 +124,11 @@
     (call vs s (add base (add (mul fidx (call s_field_size)) slot)) x)
     (return (const unit)))
 
-  (fn s_oneof_slot (params (s i64) (oid u64) (slot u64)) (ret u32) (effects alloc)
+  (fn s_oneof_slot (inline) (params (s i64) (oid u64) (slot u64)) (ret u32) (effects alloc)
     (let base (call pb_schema_oneof_table s))
     (return (call vg s (add base (add (mul oid (call s_oneof_size)) slot)))))
 
-  (fn s_enum_slot (params (s i64) (eid u64) (slot u64)) (ret u32) (effects alloc)
+  (fn s_enum_slot (inline) (params (s i64) (eid u64) (slot u64)) (ret u32) (effects alloc)
     (let base (call pb_schema_enum_table s))
     (return (call vg s (add base (add (mul eid (call s_enum_size)) slot)))))
 
@@ -186,9 +186,11 @@
     (params (s i64) (mid u64)) (ret u64) (effects alloc)
     (return (cast wrap u64 (call s_msg_slot s mid (const u64 5)))))
   (fn pb_schema_msg_oneof_start
+    (inline)
     (params (s i64) (mid u64)) (ret u64) (effects alloc)
     (return (cast wrap u64 (call s_msg_slot s mid (const u64 6)))))
   (fn pb_schema_msg_oneof_count
+    (inline)
     (params (s i64) (mid u64)) (ret u64) (effects alloc)
     (return (cast wrap u64 (call s_msg_slot s mid (const u64 7)))))
 
@@ -310,6 +312,7 @@
     (return (const u64 18446744073709551615)))
 
   (fn pb_schema_find_field
+    (inline)
     (doc "Find a field index inside a message by field number. U64_MAX if absent.")
     (params (s i64) (mid u64) (number u32))
     (ret u64)
