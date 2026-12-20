@@ -1,0 +1,5 @@
+name = "angrpc"
+entry = "src/main.anl"
+
+[build]
+out = "build/angrpc"

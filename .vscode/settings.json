@@ -1,0 +1,5 @@
+{
+  "anlang.format.command": "/home/zwy/projects/wsrpc-refs/toolchain/anlangc",
+  "anlang.includeDirs": ["/home/zwy/projects/wsrpc-refs/toolchain/std"],
+  "anlang.project.entry": "src/main.anl"
+}
