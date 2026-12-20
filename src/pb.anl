@@ -1,0 +1,1835 @@
+(anl 1
+  (module angrpc.pb)
+
+  (import "model.anl"
+    (only pb_ok pb_err_truncated pb_err_varint_overflow pb_err_wire_type
+          pb_err_field_number pb_err_length pb_err_utf8 pb_err_depth pb_err_size
+          pb_err_group pb_err_packed pb_err_schema pb_err_field pb_err_type
+          pb_err_arg pb_err_unknown pb_err_required
+          pb_decode_result pb_size_result pb_uint_result pb_schema_result
+          pb_type_double pb_type_float pb_type_int64 pb_type_uint64 pb_type_int32
+          pb_type_fixed64 pb_type_fixed32 pb_type_bool pb_type_string
+          pb_type_group pb_type_message pb_type_bytes pb_type_uint32
+          pb_type_enum pb_type_sfixed32 pb_type_sfixed64 pb_type_sint32
+          pb_type_sint64
+          pb_label_optional pb_label_required pb_label_repeated
+          pb_wire_varint pb_wire_fixed64 pb_wire_len pb_wire_sgroup
+          pb_wire_egroup pb_wire_fixed32
+          pb_default_max_size pb_default_max_depth
+          lo32 hi32 join64 none32))
+  (import "wire.anl"
+    (only w_varint_get w_varint_size w_varint_put w_zigzag32_encode
+          w_zigzag32_decode w_zigzag64_encode w_zigzag64_decode w_i32_bits
+          w_read_u32_le w_read_u64_le w_put_u32_le w_put_u64_le
+          w_tag_valid_number w_tag_number w_tag_wire w_tag_make w_tag_size
+          w_type_wire w_type_packable))
+  (import "float_bits.anl"
+    (only w_bits_to_f64 w_f64_to_bits w_f32_bits_to_f64_bits w_bits_to_f32
+          w_f32_to_bits w_f64_to_f32_bits w_f64_bits_to_f32_bits))
+  (import "schema.anl"
+    (only pb_schema_load pb_schema_load_checked pb_schema_free
+          pb_schema_msg_count pb_schema_msg_full_name pb_schema_msg_proto3
+          pb_schema_msg_map_entry pb_schema_msg_field_start
+          pb_schema_msg_field_count pb_schema_msg_oneof_start
+          pb_schema_msg_oneof_count pb_schema_msg_name
+          pb_schema_field_name pb_schema_field_number pb_schema_field_type
+          pb_schema_field_label pb_schema_field_oneof
+          pb_schema_field_packed_opt pb_schema_field_msg_id
+          pb_schema_field_enum_id pb_schema_field_flags pb_schema_enum_has_value
+          pb_schema_field_proto3 pb_schema_field_is_map
+          pb_schema_field_in_oneof pb_schema_field_is_packed
+          pb_schema_field_has_presence pb_schema_find_msg pb_schema_find_field
+          pb_schema_find_msg pb_schema_msg_proto3))
+  (import "utf8.anl" (only valid))
+
+  ;; ------------------------------------------------------------------
+  ;; Message handle layout (std.vec of u32)
+  ;;
+  ;; Header (8 u32):
+  ;;   0 schema_lo   1 schema_hi   2 msg_id   3 field_count
+  ;;   4 input_pin_lo  5 input_pin_hi  6 flags (bit0 owns input pin)
+  ;;   7 reserved
+  ;;
+  ;; Record (12 u32), starting at index 8:
+  ;;   0 field_number  1 wire_type/kind  2 schema_field_idx_plus1 (0 = unknown)
+  ;;   3 val_lo  4 val_hi
+  ;;   5 pin_lo  6 pin_hi  7 off  8 len
+  ;;   9 flags (bit0 owns pin, bit1 unknown raw, bit2 child message)
+  ;;  10 child_lo  11 child_hi
+  ;; ------------------------------------------------------------------
+
+  (fn pb_hdr_size (params) (ret u64) (effects) (return (const u64 8)))
+  (fn pb_rec_size (params) (ret u64) (effects) (return (const u64 12)))
+  (fn pb_rec_base (params (ri u64)) (ret u64) (effects)
+    (return (add (const u64 8) (mul ri (const u64 12)))))
+
+  (fn pvg (params (h i64) (idx u64)) (ret u32) (effects alloc)
+    (return (vec.get_u32 h idx (const u32 0))))
+  (fn pvs (params (h i64) (idx u64) (x u32)) (ret unit) (effects alloc)
+    (let ok (vec.set_u32 h idx x))
+    (drop ok)
+    (return (const unit)))
+  (fn pvp (params (h i64) (x u32)) (ret unit) (effects alloc)
+    (let ok (vec.push_u32 h x))
+    (drop ok)
+    (return (const unit)))
+
+  (fn pb_msg_schema (params (h i64)) (ret i64) (effects alloc)
+    (return (cast wrap i64 (call join64 (call pvg h (const u64 0)) (call pvg h (const u64 1))))))
+  (fn pb_msg_id (params (h i64)) (ret u64) (effects alloc)
+    (return (cast wrap u64 (call pvg h (const u64 2)))))
+  (fn pb_h_fcount (params (h i64)) (ret u64) (effects alloc)
+    (return (cast wrap u64 (call pvg h (const u64 3)))))
+  (fn pb_h_set_fcount (params (h i64) (c u64)) (ret unit) (effects alloc)
+    (call pvs h (const u64 3) (cast wrap u32 c))
+    (return (const unit)))
+
+  (fn pb_rec_get (params (h i64) (ri u64) (slot u64)) (ret u32) (effects alloc)
+    (return (call pvg h (add (call pb_rec_base ri) slot))))
+  (fn pb_rec_set (params (h i64) (ri u64) (slot u64) (x u32)) (ret unit) (effects alloc)
+    (call pvs h (add (call pb_rec_base ri) slot) x)
+    (return (const unit)))
+
+  (fn pb_rec_val
+    (params (h i64) (ri u64))
+    (ret u64)
+    (effects alloc)
+    (return (call join64 (call pb_rec_get h ri (const u64 3))
+                        (call pb_rec_get h ri (const u64 4)))))
+
+  (fn pb_rec_pin
+    (params (h i64) (ri u64))
+    (ret i64)
+    (effects alloc)
+    (return (cast wrap i64 (call join64 (call pb_rec_get h ri (const u64 5))
+                                         (call pb_rec_get h ri (const u64 6))))))
+
+  (fn pb_rec_child
+    (params (h i64) (ri u64))
+    (ret i64)
+    (effects alloc)
+    (return (cast wrap i64 (call join64 (call pb_rec_get h ri (const u64 10))
+                                         (call pb_rec_get h ri (const u64 11))))))
+
+  (fn pb_rec_fidx
+    (params (h i64) (ri u64))
+    (ret u64)
+    (effects alloc)
+    (let p (call pb_rec_get h ri (const u64 2)))
+    (if (eq p (const u32 0)) (do (return (const u64 18446744073709551615))) (do))
+    (return (sub (cast wrap u64 p) (const u64 1))))
+
+  (fn pb_rec_flags (params (h i64) (ri u64)) (ret u32) (effects alloc)
+    (return (call pb_rec_get h ri (const u64 9))))
+
+  ;; ------------------------------------------------------------------
+  ;; Message lifecycle
+  ;; ------------------------------------------------------------------
+
+  (fn pb_msg_new
+    (doc "Create an empty message handle for schema message id. Returns 0 on invalid schema/id.")
+    (params (schema i64) (msg_id u64))
+    (ret i64)
+    (effects alloc)
+    (if (eq schema (const i64 0)) (do (return (const i64 0))) (do))
+    (if (ge msg_id (call pb_schema_msg_count schema)) (do (return (const i64 0))) (do))
+    (let h (vec.new_u32 (const u64 64)))
+    (call pvp h (call lo32 (cast wrap u64 schema)))
+    (call pvp h (call hi32 (cast wrap u64 schema)))
+    (call pvp h (cast wrap u32 msg_id))
+    (call pvp h (const u32 0))
+    (call pvp h (const u32 0))
+    (call pvp h (const u32 0))
+    (call pvp h (const u32 0))
+    (call pvp h (const u32 0))
+    (return h))
+
+  (fn pb_msg_set_input_pin
+    (params (h i64) (pin i64) (owns bool))
+    (ret unit)
+    (effects alloc)
+    (call pvs h (const u64 4) (call lo32 (cast wrap u64 pin)))
+    (call pvs h (const u64 5) (call hi32 (cast wrap u64 pin)))
+    (let fl (if owns (const u32 1) (const u32 0)))
+    (call pvs h (const u64 6) fl)
+    (return (const unit)))
+
+  (fn pb_record_free_res
+    (params (h i64) (ri u64))
+    (ret unit)
+    (effects alloc)
+    (let fl (call pb_rec_flags h ri))
+    (if (ne (band fl (const u32 1)) (const u32 0))
+      (do (str.unpin (call pb_rec_pin h ri)))
+      (do))
+    (if (ne (band fl (const u32 4)) (const u32 0))
+      (do (call pb_msg_free (call pb_rec_child h ri)))
+      (do))
+    (return (const unit)))
+
+  (fn pb_msg_clear_records
+    (params (h i64))
+    (ret unit)
+    (effects alloc)
+    (let cnt (call pb_h_fcount h))
+    (if (eq cnt (const u64 0)) (do (return (const unit))) (do))
+    (let i (const u64 0))
+    (while (lt i cnt) (do
+      (let fl (call pb_rec_flags h i))
+      (if (ne (band fl (const u32 5)) (const u32 0))
+        (do (call pb_record_free_res h i))
+        (do))
+      (set i (add i (const u64 1)))))
+    (let ok (vec.set_len_u32 h (const u64 8)))
+    (drop ok)
+    (call pb_h_set_fcount h (const u64 0))
+    (return (const unit)))
+
+  (fn pb_msg_clear
+    (doc "Remove all fields and release decoded input pin/children; schema and msg id are kept.")
+    (params (h i64))
+    (ret unit)
+    (effects alloc)
+    (if (eq h (const i64 0)) (do (return (const unit))) (do))
+    (let cnt (call pb_h_fcount h))
+    (if (gt cnt (const u64 0)) (do (call pb_msg_clear_records h)) (do))
+    (let hfl (call pvg h (const u64 6)))
+    (if (ne (band hfl (const u32 1)) (const u32 0))
+      (do
+        (let pin (cast wrap i64 (call join64 (call pvg h (const u64 4)) (call pvg h (const u64 5)))))
+        (str.unpin pin)
+        (call pvs h (const u64 4) (const u32 0))
+        (call pvs h (const u64 5) (const u32 0))
+        (call pvs h (const u64 6) (const u32 0)))
+      (do))
+    (return (const unit)))
+
+  (fn pb_msg_free
+    (doc "Free a message handle, its owned child handles and pins.")
+    (params (h i64))
+    (ret unit)
+    (effects alloc)
+    (if (eq h (const i64 0)) (do (return (const unit))) (do))
+    (call pb_msg_clear h)
+    (vec.free_u32 h)
+    (return (const unit)))
+
+  (fn pb_remove_at
+    (params (h i64) (ri u64))
+    (ret unit)
+    (effects alloc)
+    (let cnt (call pb_h_fcount h))
+    (if (ge ri cnt) (do (return (const unit))) (do))
+    (call pb_record_free_res h ri)
+    (let rest (sub cnt (add ri (const u64 1))))
+    (if (gt rest (const u64 0))
+      (do
+        (let src (add (const u64 8) (mul (add ri (const u64 1)) (const u64 12))))
+        (let dst (add (const u64 8) (mul ri (const u64 12))))
+        (let cok (vec.copy_within_u32 h dst src (mul rest (const u64 12))))
+        (drop cok))
+      (do))
+    (let newlen (add (const u64 8) (mul (sub cnt (const u64 1)) (const u64 12))))
+    (let lok (vec.set_len_u32 h newlen))
+    (drop lok)
+    (call pb_h_set_fcount h (sub cnt (const u64 1)))
+    (return (const unit)))
+
+  (fn pb_clear_for_set
+    (params (h i64) (schema i64) (fidx u64))
+    (ret unit)
+    (effects alloc)
+    (let oi (call pb_schema_field_oneof schema fidx))
+    (let cnt (call pb_h_fcount h))
+    (let i cnt)
+    (while (gt i (const u64 0)) (do
+      (set i (sub i (const u64 1)))
+      (let sfp (call pb_rec_get h i (const u64 2)))
+      (if (ne sfp (const u32 0))
+        (do
+          (let old (sub (cast wrap u64 sfp) (const u64 1)))
+          (let rem (eq old fidx))
+          (if (and (not rem) (ge oi (const i64 0)))
+            (do
+              (if (eq (call pb_schema_field_oneof schema old) oi)
+                (do (set rem (const bool true)))
+                (do)))
+            (do))
+          (if rem (do (call pb_remove_at h i)) (do)))
+        (do))))
+    (return (const unit)))
+
+  (fn pb_prepare_field
+    (params (h i64) (schema i64) (fidx u64))
+    (ret unit)
+    (effects alloc)
+    (if (ne (call pb_schema_field_label schema fidx) (call pb_label_repeated))
+      (do (call pb_clear_for_set h schema fidx))
+      (do))
+    (return (const unit)))
+
+  (fn pb_append_record
+    (params (h i64) (fno u32) (wire u32) (sfp u32) (val u64)
+            (pin i64) (off u64) (len u64) (flags u32) (child i64))
+    (ret u64)
+    (effects alloc)
+    (let ri (call pb_h_fcount h))
+    (let pv (cast wrap u64 pin))
+    (let chv (cast wrap u64 child))
+    (let ok1 (vec.append_u32_6 h fno wire sfp
+                (call lo32 val) (call hi32 val) (call lo32 pv)))
+    (let ok2 (vec.append_u32_6 h (call hi32 pv) (cast wrap u32 off) (cast wrap u32 len)
+                flags (call lo32 chv) (call hi32 chv)))
+    (drop ok1) (drop ok2)
+    (call vec.set_u32 h (const u64 3) (cast wrap u32 (add ri (const u64 1))))
+    (return ri))
+
+  ;; ------------------------------------------------------------------
+  ;; Value normalization helpers
+  ;; ------------------------------------------------------------------
+
+  (fn pb_zext32_bits
+    (params (u u64))
+    (ret u64)
+    (effects)
+    (return (band u (const u64 4294967295))))
+
+  (fn pb_norm_decode_varint
+    (params (ty u32) (raw u64))
+    (ret u64)
+    (effects)
+    (if (eq ty (call pb_type_int32)) (do (return (call w_i32_bits (cast wrap i64 raw)))) (do))
+    (if (eq ty (call pb_type_enum)) (do (return (call w_i32_bits (cast wrap i64 raw)))) (do))
+    (if (eq ty (call pb_type_uint32)) (do (return (call pb_zext32_bits raw))) (do))
+    (if (eq ty (call pb_type_int64)) (do (return raw)) (do))
+    (if (eq ty (call pb_type_uint64)) (do (return raw)) (do))
+    (if (eq ty (call pb_type_sint32))
+      (do
+        (let z (call w_zigzag32_decode (cast wrap u32 raw)))
+        (return (call w_i32_bits z)))
+      (do))
+    (if (eq ty (call pb_type_sint64))
+      (do (return (cast wrap u64 (call w_zigzag64_decode raw)))) (do))
+    (if (eq ty (call pb_type_bool))
+      (do (if (ne raw (const u64 0)) (do (return (const u64 1))) (do)) (return (const u64 0)))
+      (do))
+    (return raw))
+
+  (fn pb_norm_set_u64
+    (params (ty u32) (v u64))
+    (ret u64)
+    (effects)
+    (if (or (eq ty (call pb_type_int32)) (or (eq ty (call pb_type_enum))
+        (or (eq ty (call pb_type_sint32)) (eq ty (call pb_type_sfixed32)))))
+      (do (return (call w_i32_bits (cast wrap i64 v)))) (do))
+    (if (or (eq ty (call pb_type_uint32)) (or (eq ty (call pb_type_fixed32))
+        (eq ty (call pb_type_float))))
+      (do (return (band v (const u64 4294967295)))) (do))
+    (if (eq ty (call pb_type_bool))
+      (do (if (ne (band v (const u64 4294967295)) (const u64 0))
+            (do (return (const u64 1)))
+            (do))
+          (return (const u64 0)))
+      (do))
+    (return v))
+
+  (fn pb_norm_set_i64
+    (params (ty u32) (v i64))
+    (ret u64)
+    (effects)
+    (if (or (eq ty (call pb_type_int32)) (or (eq ty (call pb_type_enum))
+        (or (eq ty (call pb_type_sint32)) (or (eq ty (call pb_type_sfixed32))
+        (eq ty (call pb_type_uint32))))))
+      (do (return (call w_i32_bits v))) (do))
+    (if (eq ty (call pb_type_bool))
+      (do (if (ne v (const i64 0)) (do (return (const u64 1))) (do)) (return (const u64 0)))
+      (do))
+    (return (cast wrap u64 v)))
+
+  (fn pb_varint_scalar_size
+    (params (ty u32) (val u64))
+    (ret u64)
+    (effects)
+    (if (eq ty (call pb_type_sint32))
+      (do (return (call w_varint_size (call w_zigzag32_encode (cast wrap i64 val))))) (do))
+    (if (eq ty (call pb_type_sint64))
+      (do (return (call w_varint_size (call w_zigzag64_encode (cast wrap i64 val))))) (do))
+    (if (eq ty (call pb_type_uint32))
+      (do (return (call w_varint_size (call pb_zext32_bits val)))) (do))
+    (if (eq ty (call pb_type_bool))
+      (do (return (const u64 1))) (do))
+    (return (call w_varint_size val)))
+
+  (fn pb_emit_varint_scalar
+    (params (hb i64) (ty u32) (val u64))
+    (ret unit)
+    (effects alloc)
+    (if (eq ty (call pb_type_sint32))
+      (do
+        (let z32 (call w_zigzag32_encode (cast wrap i64 val)))
+        (call pb_put_varint_u hb z32)
+        (return (const unit)))
+      (do))
+    (if (eq ty (call pb_type_sint64))
+      (do
+        (let z64 (call w_zigzag64_encode (cast wrap i64 val)))
+        (call pb_put_varint_u hb z64)
+        (return (const unit)))
+      (do))
+    (if (eq ty (call pb_type_uint32))
+      (do (call pb_put_varint_u hb (call pb_zext32_bits val)) (return (const unit)))
+      (do))
+    (if (eq ty (call pb_type_bool))
+      (do (call pb_put_varint_u hb (if (ne val (const u64 0)) (const u64 1) (const u64 0)))
+          (return (const unit)))
+      (do))
+    (call pb_put_varint_u hb val)
+    (return (const unit)))
+
+  (fn pb_put_varint_u
+    (params (hb i64) (x u64))
+    (ret unit)
+    (effects alloc)
+    (let ok (call w_varint_put hb x))
+    (drop ok)
+    (return (const unit)))
+
+  ;; ------------------------------------------------------------------
+  ;; Record storage
+  ;; ------------------------------------------------------------------
+
+  (fn pb_store_scalar
+    (params (h i64) (schema i64) (fidx u64) (ty u32) (fno u32) (val u64))
+    (ret unit)
+    (effects alloc)
+    (call pb_prepare_field h schema fidx)
+    (let wire (call w_type_wire ty))
+    (let sfp (cast wrap u32 (add fidx (const u64 1))))
+    (let ri (call pb_append_record h fno wire sfp val (const i64 0)
+                                   (const u64 0) (const u64 0) (const u32 0) (const i64 0)))
+    (drop ri)
+    (return (const unit)))
+
+  (fn pb_store_bytes
+    (params (h i64) (schema i64) (fidx u64) (fno u32) (pin i64) (off u64) (len u64))
+    (ret unit)
+    (effects alloc)
+    (call pb_prepare_field h schema fidx)
+    (let sfp (cast wrap u32 (add fidx (const u64 1))))
+    (let ri (call pb_append_record h fno (call pb_wire_len) sfp (const u64 0)
+                                   pin off len (const u32 0) (const i64 0)))
+    (drop ri)
+    (return (const unit)))
+
+  (fn pb_move_record
+    (params (dst i64) (src i64) (ri u64))
+    (ret unit)
+    (effects alloc)
+    (let fno (call pb_rec_get src ri (const u64 0)))
+    (let wr (call pb_rec_get src ri (const u64 1)))
+    (let sfp (call pb_rec_get src ri (const u64 2)))
+    (let vv (call pb_rec_val src ri))
+    (let pp (call pb_rec_pin src ri))
+    (let oo (cast wrap u64 (call pb_rec_get src ri (const u64 7))))
+    (let ll (cast wrap u64 (call pb_rec_get src ri (const u64 8))))
+    (let ff (call pb_rec_flags src ri))
+    (let cc (call pb_rec_child src ri))
+    (let nri (call pb_append_record dst fno wr sfp vv pp oo ll ff cc))
+    (drop nri)
+    ;; Ownership moved: neutralize the source record.
+    (call pb_rec_set src ri (const u64 5) (const u32 0))
+    (call pb_rec_set src ri (const u64 6) (const u32 0))
+    (call pb_rec_set src ri (const u64 9) (const u32 0))
+    (call pb_rec_set src ri (const u64 10) (const u32 0))
+    (call pb_rec_set src ri (const u64 11) (const u32 0))
+    (return (const unit)))
+
+  (fn pb_find_record_by_fidx
+    (params (h i64) (fidx u64))
+    (ret i64)
+    (effects alloc)
+    (let want (cast wrap u32 (add fidx (const u64 1))))
+    (let cnt (call pb_h_fcount h))
+    (let i (const u64 0))
+    (while (lt i cnt) (do
+      (if (eq (call pb_rec_get h i (const u64 2)) want)
+        (do (return (cast wrap i64 i)))
+        (do))
+      (set i (add i (const u64 1)))))
+    (return (const i64 -1)))
+
+  (fn pb_merge_into
+    (doc "Merge src records into dst following protobuf merge semantics (used for duplicate singular messages).")
+    (params (dst i64) (src i64))
+    (ret unit)
+    (effects alloc)
+    (let schema (call pb_msg_schema dst))
+    (let scnt (call pb_h_fcount src))
+    (let i (const u64 0))
+    (while (lt i scnt) (do
+      (let sfp (call pb_rec_get src i (const u64 2)))
+      (if (eq sfp (const u32 0))
+        (do (call pb_move_record dst src i))
+        (do
+          (let fidx (sub (cast wrap u64 sfp) (const u64 1)))
+          (let ty (call pb_schema_field_type schema fidx))
+          (let label (call pb_schema_field_label schema fidx))
+          (if (eq label (call pb_label_repeated))
+            (do (call pb_move_record dst src i))
+            (do
+              (let ismsg (or (eq ty (call pb_type_message)) (eq ty (call pb_type_group))))
+              (if (and ismsg (not (call pb_schema_field_in_oneof schema fidx)))
+                (do
+                  (let oldi (call pb_find_record_by_fidx dst fidx))
+                  (if (ge oldi (const i64 0))
+                    (do
+                      (let oldri (cast wrap u64 oldi))
+                      (let dchild (call pb_rec_child dst oldri))
+                      (let schild (call pb_rec_child src i))
+                      (if (and (gt dchild (const i64 0)) (gt schild (const i64 0)))
+                        (do
+                          (call pb_merge_into dchild schild)
+                          (call pb_msg_free schild)
+                          (call pb_rec_set src i (const u64 9) (const u32 0))
+                          (call pb_rec_set src i (const u64 10) (const u32 0))
+                          (call pb_rec_set src i (const u64 11) (const u32 0)))
+                        (do
+                          (call pb_remove_at dst oldri)
+                          (call pb_move_record dst src i))))
+                    (do
+                      (call pb_prepare_field dst schema fidx)
+                      (call pb_move_record dst src i))))
+                (do
+                  (call pb_prepare_field dst schema fidx)
+                  (call pb_move_record dst src i)))))))
+      (set i (add i (const u64 1)))))
+    (return (const unit)))
+
+  (fn pb_store_child
+    (params (h i64) (schema i64) (fidx u64) (ty u32) (fno u32)
+            (pin i64) (off u64) (len u64) (child i64))
+    (ret unit)
+    (effects alloc)
+    (let wire (if (eq ty (call pb_type_group)) (const u32 3) (const u32 2)))
+    (let sfp (cast wrap u32 (add fidx (const u64 1))))
+    (if (and (ne (call pb_schema_field_label schema fidx) (call pb_label_repeated))
+             (not (call pb_schema_field_in_oneof schema fidx)))
+      (do
+        (let oldi (call pb_find_record_by_fidx h fidx))
+        (if (ge oldi (const i64 0))
+          (do
+            (let oldri (cast wrap u64 oldi))
+            (let dchild (call pb_rec_child h oldri))
+            (if (gt dchild (const i64 0))
+              (do
+                (call pb_merge_into dchild child)
+                (call pb_msg_free child)
+                (return (const unit)))
+              (do)))
+          (do)))
+      (do))
+    (call pb_prepare_field h schema fidx)
+    (let ri (call pb_append_record h fno wire sfp (const u64 0)
+                                   pin off len (const u32 4) child))
+    (drop ri)
+    (return (const unit)))
+
+  (type struct pb_dec_res
+    (field code i64)
+    (field pos u64))
+
+  (type struct pb_skip_res
+    (field code i64)
+    (field pos u64))
+
+  (fn pb_decode_packed
+    (params (h i64) (schema i64) (fidx u64) (ty u32) (fno u32)
+            (s string) (start u64) (end u64) (pin i64))
+    (ret i64)
+    (effects alloc)
+    (let q start)
+    (let code (const i64 0))
+    (while (and (eq code (call pb_ok)) (lt q end)) (do
+      (if (or (eq ty (call pb_type_double)) (eq ty (call pb_type_fixed64)))
+        (do
+          (if (lt (sub end q) (const u64 8))
+            (do (set code (call pb_err_packed)))
+            (do
+              (let v64 (call w_read_u64_le s q))
+              (call pb_store_scalar h schema fidx ty fno v64)
+              (set q (add q (const u64 8))))))
+        (do))
+      (if (and (eq code (call pb_ok)) (or (eq ty (call pb_type_float)) (eq ty (call pb_type_fixed32))))
+        (do
+          (if (lt (sub end q) (const u64 4))
+            (do (set code (call pb_err_packed)))
+            (do
+              (let v32 (call w_read_u32_le s q))
+              (call pb_store_scalar h schema fidx ty fno (cast wrap u64 v32))
+              (set q (add q (const u64 4))))))
+        (do))
+      (if (and (eq code (call pb_ok)) (eq (call w_type_wire ty) (const u32 0)))
+        (do
+          (let vr (call w_varint_get s q end))
+          (if (ne (get vr code) (call pb_ok))
+            (do (set code (get vr code)))
+            (do
+              (let nv (call pb_norm_decode_varint ty (get vr val)))
+              (call pb_store_scalar h schema fidx ty fno nv)
+              (set q (get vr pos)))))
+        (do))))
+    (let dummy pin)
+    (drop dummy)
+    (return code))
+
+  (fn pb_skip_unknown
+    (params (s string) (p u64) (end u64) (fno u32) (wire u32)
+            (depth u64) (max_depth u64))
+    (ret pb_skip_res)
+    (effects)
+    (if (eq wire (call pb_wire_varint))
+      (do
+        (let vr (call w_varint_get s p end))
+        (return (make pb_skip_res (field code (get vr code)) (field pos (get vr pos)))))
+      (do))
+    (if (eq wire (call pb_wire_fixed64))
+      (do
+        (if (gt (const u64 8) (sub end p))
+          (do (return (make pb_skip_res (field code (call pb_err_truncated)) (field pos p))))
+          (do))
+        (return (make pb_skip_res (field code (call pb_ok)) (field pos (add p (const u64 8))))))
+      (do))
+    (if (eq wire (call pb_wire_fixed32))
+      (do
+        (if (gt (const u64 4) (sub end p))
+          (do (return (make pb_skip_res (field code (call pb_err_truncated)) (field pos p))))
+          (do))
+        (return (make pb_skip_res (field code (call pb_ok)) (field pos (add p (const u64 4))))))
+      (do))
+    (if (eq wire (call pb_wire_len))
+      (do
+        (let lr (call w_varint_get s p end))
+        (if (ne (get lr code) (call pb_ok))
+          (do (return (make pb_skip_res (field code (get lr code)) (field pos p))))
+          (do))
+        (let p2 (get lr pos))
+        (if (gt (get lr val) (sub end p2))
+          (do (return (make pb_skip_res (field code (call pb_err_truncated)) (field pos p2))))
+          (do))
+        (return (make pb_skip_res (field code (call pb_ok))
+                      (field pos (add p2 (get lr val))))))
+      (do))
+    (if (eq wire (call pb_wire_sgroup))
+      (do
+        (if (ge depth max_depth)
+          (do (return (make pb_skip_res (field code (call pb_err_depth)) (field pos p))))
+          (do))
+        (let q p)
+        (let code (const i64 0))
+        (let done (const bool false))
+        (while (and (eq code (call pb_ok)) (and (not done) (lt q end))) (do
+          (let tr (call w_varint_get s q end))
+          (if (ne (get tr code) (call pb_ok))
+            (do (set code (get tr code)))
+            (do
+              (let tag (get tr val))
+              (let q2 (get tr pos))
+              (let nfno (call w_tag_number tag))
+              (let nwire (call w_tag_wire tag))
+              (if (not (call w_tag_valid_number nfno))
+                (do (set code (call pb_err_field_number)))
+                (do
+                  (if (gt nwire (const u32 5))
+                    (do (set code (call pb_err_wire_type)))
+                    (do
+                      (if (eq nwire (call pb_wire_egroup))
+                        (do
+                          (if (eq (call lo32 nfno) fno)
+                            (do (set done (const bool true)) (set q q2))
+                            (do (set code (call pb_err_group)))))
+                        (do
+                          (if (eq nwire (call pb_wire_sgroup))
+                            (do
+                              (let sub (call pb_skip_unknown s q2 end (call lo32 nfno) nwire
+                                               (add depth (const u64 1)) max_depth))
+                              (set code (get sub code))
+                              (set q (get sub pos)))
+                            (do
+                              (let sub2 (call pb_skip_unknown s q2 end (call lo32 nfno) nwire
+                                                depth max_depth))
+                              (set code (get sub2 code))
+                              (set q (get sub2 pos))))))))))))))
+        (if (and (eq code (call pb_ok)) (not done))
+          (do (set code (call pb_err_group)))
+          (do))
+        (return (make pb_skip_res (field code code) (field pos q))))
+      (do))
+    (return (make pb_skip_res (field code (call pb_err_wire_type)) (field pos p))))
+
+  (fn pb_ensure_pin
+    (params (h i64) (s string))
+    (ret i64)
+    (effects alloc)
+    (let hfl (call pvg h (const u64 6)))
+    (if (ne (band hfl (const u32 1)) (const u32 0))
+      (do
+        (return (cast wrap i64 (call join64 (call pvg h (const u64 4))
+                                             (call pvg h (const u64 5))))))
+      (do))
+    (let pin (str.pin s))
+    (call pvs h (const u64 4) (call lo32 (cast wrap u64 pin)))
+    (call pvs h (const u64 5) (call hi32 (cast wrap u64 pin)))
+    (call pvs h (const u64 6) (const u32 1))
+    (return pin))
+
+  (fn pb_store_unknown_field
+    (params (h i64) (s string) (tag_start u64) (p u64) (end u64) (fno u32) (wire u32)
+            (depth u64) (max_depth u64) (pin i64))
+    (ret pb_dec_res)
+    (effects alloc)
+    (let sk (call pb_skip_unknown s p end fno wire depth max_depth))
+    (if (ne (get sk code) (call pb_ok))
+      (do (return (make pb_dec_res (field code (get sk code)) (field pos (get sk pos)))))
+      (do))
+    (let nextp (get sk pos))
+    (let upin (if (eq pin (const i64 0)) (call pb_ensure_pin h s) pin))
+    (let ri (call pb_append_record h fno wire (const u32 0) (const u64 0)
+                                   upin tag_start (sub nextp tag_start) (const u32 2) (const i64 0)))
+    (drop ri)
+    (return (make pb_dec_res (field code (call pb_ok)) (field pos nextp))))
+
+  (fn pb_check_required
+    (params (h i64) (schema i64) (msg_id u64))
+    (ret i64)
+    (effects alloc)
+    (let fstart (call pb_schema_msg_field_start schema msg_id))
+    (let fcount (call pb_schema_msg_field_count schema msg_id))
+    (let fi (const u64 0))
+    (while (lt fi fcount) (do
+      (let fidx (add fstart fi))
+      (if (eq (call pb_schema_field_label schema fidx) (call pb_label_required))
+        (do
+          (let want (cast wrap u32 (add fidx (const u64 1))))
+          (let cnt (call pb_h_fcount h))
+          (let ri (const u64 0))
+          (let found (const bool false))
+          (while (and (not found) (lt ri cnt)) (do
+            (if (eq (call pb_rec_get h ri (const u64 2)) want)
+              (do (set found (const bool true)))
+              (do))
+            (set ri (add ri (const u64 1)))))
+          (if (not found) (do (return (call pb_err_required))) (do)))
+        (do))
+      (set fi (add fi (const u64 1)))))
+    (return (call pb_ok)))
+
+  (fn pb_decode_span
+    (params (h i64) (schema i64) (msg_id u64) (s string) (off u64) (end u64)
+            (depth u64) (max_depth u64) (pin i64) (stop_group u32))
+    (ret pb_dec_res)
+    (effects alloc)
+    (let pos off)
+    (let code (const i64 0))
+    (let done (const bool false))
+    (while (and (eq code (call pb_ok)) (and (not done) (lt pos end))) (do
+      (let tag_start pos)
+      (let tr (call w_varint_get s pos end))
+      (if (ne (get tr code) (call pb_ok))
+        (do (set code (get tr code)))
+        (do
+          (let tag (get tr val))
+          (let p (get tr pos))
+          (let fno (call w_tag_number tag))
+          (let wire (call w_tag_wire tag))
+          (if (not (call w_tag_valid_number fno))
+            (do (set code (call pb_err_field_number)))
+            (do
+              (if (gt wire (const u32 5))
+                (do (set code (call pb_err_wire_type)))
+                (do
+                  (if (eq wire (call pb_wire_egroup))
+                    (do
+                      (if (and (ne stop_group (const u32 0)) (eq (call lo32 fno) stop_group))
+                        (do (set done (const bool true)) (set pos p))
+                        (do (set code (call pb_err_group)))))
+                    (do
+                      (let fr (call pb_decode_field h schema msg_id s tag_start p end fno wire
+                                      depth max_depth pin))
+                      (set code (get fr code))
+                      (set pos (get fr pos))))))))))))
+    (if (and (eq code (call pb_ok)) (and (ne stop_group (const u32 0)) (not done)))
+      (do (set code (call pb_err_group)))
+      (do))
+    (if (eq code (call pb_ok))
+      (do (set code (call pb_check_required h schema msg_id)))
+      (do))
+    (return (make pb_dec_res (field code code) (field pos pos))))
+
+  (fn pb_decode_field
+    (params (h i64) (schema i64) (msg_id u64) (s string) (tag_start u64) (p u64) (end u64)
+            (fno u64) (wire u32) (depth u64) (max_depth u64) (pin i64))
+    (ret pb_dec_res)
+    (effects alloc)
+    (let fno32 (call lo32 fno))
+    (let fidx (call pb_schema_find_field schema msg_id fno32))
+    (if (eq fidx (const u64 18446744073709551615))
+      (do (return (call pb_store_unknown_field h s tag_start p end fno32 wire depth max_depth pin)))
+      (do))
+    (let ty (call pb_schema_field_type schema fidx))
+    (let label (call pb_schema_field_label schema fidx))
+    (let ew (call w_type_wire ty))
+    (let sfp (cast wrap u32 (add fidx (const u64 1))))
+    ;; Packed repeated scalar (including fixed-width and varint types).
+    (if (and (eq label (call pb_label_repeated))
+             (and (eq wire (call pb_wire_len))
+                  (and (call w_type_packable ty) (ne ew (call pb_wire_len)))))
+      (do
+        (let lr0 (call w_varint_get s p end))
+        (if (ne (get lr0 code) (call pb_ok))
+          (do (return (make pb_dec_res (field code (get lr0 code)) (field pos p))))
+          (do))
+        (let start0 (get lr0 pos))
+        (if (gt (get lr0 val) (sub end start0))
+          (do (return (make pb_dec_res (field code (call pb_err_truncated)) (field pos start0))))
+          (do))
+        (let pend0 (add start0 (get lr0 val)))
+        (let pcode (call pb_decode_packed h schema fidx ty fno32 s start0 pend0 pin))
+        (return (make pb_dec_res (field code pcode) (field pos pend0))))
+      (do))
+    ;; Known group (start/end).
+    (if (eq ty (call pb_type_group))
+      (do
+        (if (ne wire (call pb_wire_sgroup))
+          (do (return (call pb_store_unknown_field h s tag_start p end fno32 wire depth max_depth pin)))
+          (do))
+        (let cidg (call pb_schema_field_msg_id schema fidx))
+        (if (eq cidg (const u64 18446744073709551615))
+          (do (return (make pb_dec_res (field code (call pb_err_schema)) (field pos p))))
+          (do))
+        (if (gt (add depth (const u64 1)) max_depth)
+          (do (return (make pb_dec_res (field code (call pb_err_depth)) (field pos p))))
+          (do))
+        (let chg (call pb_msg_new schema cidg))
+        (if (eq chg (const i64 0))
+          (do (return (make pb_dec_res (field code (call pb_err_schema)) (field pos p))))
+          (do))
+        (call pb_msg_set_input_pin chg pin (const bool false))
+        (let crg (call pb_decode_span chg schema cidg s p end
+                            (add depth (const u64 1)) max_depth pin fno32))
+        (if (ne (get crg code) (call pb_ok))
+          (do
+            (call pb_msg_free chg)
+            (return (make pb_dec_res (field code (get crg code)) (field pos (get crg pos)))))
+          (do))
+        (let gnext (get crg pos))
+        (call pb_store_child h schema fidx ty fno32 pin p (sub gnext p) chg)
+        (return (make pb_dec_res (field code (call pb_ok)) (field pos gnext))))
+      (do))
+    ;; Wrong wire type for a known field: preserve as an unknown field.
+    (if (ne wire ew)
+      (do (return (call pb_store_unknown_field h s tag_start p end fno32 wire depth max_depth pin)))
+      (do))
+    ;; Varint scalar.
+    (if (eq ew (call pb_wire_varint))
+      (do
+        (let vr (call w_varint_get s p end))
+        (if (ne (get vr code) (call pb_ok))
+          (do (return (make pb_dec_res (field code (get vr code)) (field pos p))))
+          (do))
+        ;; Proto2 unknown enum values are preserved as unknown varint fields,
+        ;; matching official protobuf parsers. Proto3 keeps the numeric value.
+        (if (and (eq ty (call pb_type_enum)) (not (call pb_schema_field_proto3 schema fidx)))
+          (do
+            (let env (cast wrap i64 (call pb_norm_decode_varint (call pb_type_enum) (get vr val))))
+            (let eid (call pb_schema_field_enum_id schema fidx))
+            (if (not (call pb_schema_enum_has_value schema eid env))
+              (do
+                (let uri (call pb_append_record h fno32 (call pb_wire_varint) (const u32 0)
+                                               (const u64 0) pin tag_start
+                                               (sub (get vr pos) tag_start) (const u32 2) (const i64 0)))
+                (drop uri)
+                (return (make pb_dec_res (field code (call pb_ok)) (field pos (get vr pos)))))
+              (do)))
+          (do))
+        (let vn (call pb_norm_decode_varint ty (get vr val)))
+        (call pb_store_scalar h schema fidx ty fno32 vn)
+        (return (make pb_dec_res (field code (call pb_ok)) (field pos (get vr pos)))))
+      (do))
+    ;; Fixed 64-bit.
+    (if (eq ew (call pb_wire_fixed64))
+      (do
+        (if (gt (const u64 8) (sub end p))
+          (do (return (make pb_dec_res (field code (call pb_err_truncated)) (field pos p))))
+          (do))
+        (let v64 (call w_read_u64_le s p))
+        (call pb_store_scalar h schema fidx ty fno32 v64)
+        (return (make pb_dec_res (field code (call pb_ok)) (field pos (add p (const u64 8))))))
+      (do))
+    ;; Fixed 32-bit.
+    (if (eq ew (call pb_wire_fixed32))
+      (do
+        (if (gt (const u64 4) (sub end p))
+          (do (return (make pb_dec_res (field code (call pb_err_truncated)) (field pos p))))
+          (do))
+        (let v32 (call w_read_u32_le s p))
+        (let sv32 (if (eq ty (call pb_type_sfixed32))
+                      (call w_i32_bits (cast wrap i64 v32))
+                      (cast wrap u64 v32)))
+        (call pb_store_scalar h schema fidx ty fno32 sv32)
+        (return (make pb_dec_res (field code (call pb_ok)) (field pos (add p (const u64 4))))))
+      (do))
+    ;; Length-delimited: string, bytes, message.
+    (let lr (call w_varint_get s p end))
+    (if (ne (get lr code) (call pb_ok))
+      (do (return (make pb_dec_res (field code (get lr code)) (field pos p))))
+      (do))
+    (let dstart (get lr pos))
+    (if (gt (get lr val) (sub end dstart))
+      (do (return (make pb_dec_res (field code (call pb_err_truncated)) (field pos dstart))))
+      (do))
+    (let dend (add dstart (get lr val)))
+    (if (eq ty (call pb_type_string))
+      (do
+        (if (not (call valid (str.slice s dstart (get lr val))))
+          (do (return (make pb_dec_res (field code (call pb_err_utf8)) (field pos dstart))))
+          (do)))
+      (do))
+    (let dlen (get lr val))
+    (let spin (if (and (gt dlen (const u64 0)) (eq pin (const i64 0)))
+                 (call pb_ensure_pin h s)
+                 pin))
+    (if (eq ty (call pb_type_message))
+      (do
+        (let cid (call pb_schema_field_msg_id schema fidx))
+        (if (eq cid (const u64 18446744073709551615))
+          (do
+            (call pb_store_bytes h schema fidx fno32 spin dstart dlen)
+            (return (make pb_dec_res (field code (call pb_ok)) (field pos dend))))
+          (do))
+        (if (gt (add depth (const u64 1)) max_depth)
+          (do (return (make pb_dec_res (field code (call pb_err_depth)) (field pos dstart))))
+          (do))
+        (let ch (call pb_msg_new schema cid))
+        (if (eq ch (const i64 0))
+          (do (return (make pb_dec_res (field code (call pb_err_schema)) (field pos dstart))))
+          (do))
+        (call pb_msg_set_input_pin ch spin (const bool false))
+        (let cr (call pb_decode_span ch schema cid s dstart dend
+                           (add depth (const u64 1)) max_depth spin (const u32 0)))
+        (if (ne (get cr code) (call pb_ok))
+          (do
+            (call pb_msg_free ch)
+            (return (make pb_dec_res (field code (get cr code)) (field pos (get cr pos)))))
+          (do))
+        (call pb_store_child h schema fidx ty fno32 spin dstart dlen ch)
+        (return (make pb_dec_res (field code (call pb_ok)) (field pos dend))))
+      (do))
+    (call pb_store_bytes h schema fidx fno32 spin dstart dlen)
+    (return (make pb_dec_res (field code (call pb_ok)) (field pos dend))))
+
+  (fn pb_decode_with_limits
+    (doc "Decode a protobuf message into an existing handle with explicit size and recursion limits.")
+    (params (h i64) (data string) (max_size u64) (max_depth u64))
+    (ret pb_decode_result)
+    (effects alloc)
+    (call pb_msg_clear h)
+    (let schema (call pb_msg_schema h))
+    (let msg_id (call pb_msg_id h))
+    (let n (str.len data))
+    (if (gt n max_size)
+      (do
+        (return (make pb_decode_result
+                  (field code (call pb_err_size))
+                  (field field_count (const u64 0)) (field consumed (const u64 0))
+                  (field max_depth max_depth))))
+      (do))
+    (let r (call pb_decode_span h schema msg_id data (const u64 0) n
+                  (const u64 0) max_depth (const i64 0) (const u32 0)))
+    (let code (get r code))
+    (let pos (get r pos))
+    (if (ne code (call pb_ok))
+      (do
+        (call pb_msg_clear h))
+      (do))
+    (return (make pb_decode_result
+              (field code code)
+              (field field_count (call pb_h_fcount h))
+              (field consumed pos)
+              (field max_depth max_depth))))
+
+  (fn pb_decode
+    (doc "Decode a protobuf message using default 64 MiB / depth 100 limits.")
+    (params (h i64) (data string))
+    (ret pb_decode_result)
+    (effects alloc)
+    (return (call pb_decode_with_limits h data (call pb_default_max_size) (call pb_default_max_depth))))
+
+  ;; ------------------------------------------------------------------
+  ;; Encode / size calculation
+  ;; ------------------------------------------------------------------
+
+  (fn pb_has_records_for
+    (params (h i64) (fidx u64))
+    (ret bool)
+    (effects alloc)
+    (let want (cast wrap u32 (add fidx (const u64 1))))
+    (let cnt (call pb_h_fcount h))
+    (let i (const u64 0))
+    (let found (const bool false))
+    (while (and (not found) (lt i cnt)) (do
+      (if (eq (call pb_rec_get h i (const u64 2)) want)
+        (do (set found (const bool true)))
+        (do))
+      (set i (add i (const u64 1)))))
+    (return found))
+
+  (fn pb_emit_default_value
+    (doc "Emit tag + default value for a missing map-entry key/value.")
+    (params (hb i64) (ty u32) (fno u32))
+    (ret unit)
+    (effects alloc)
+    (if (eq ty (call pb_type_group))
+      (do
+        (call pb_put_varint_u hb (call w_tag_make (cast wrap u64 fno) (call pb_wire_sgroup)))
+        (call pb_put_varint_u hb (call w_tag_make (cast wrap u64 fno) (call pb_wire_egroup)))
+        (return (const unit)))
+      (do))
+    (let wire (call w_type_wire ty))
+    (call pb_put_varint_u hb (call w_tag_make (cast wrap u64 fno) wire))
+    (if (or (eq ty (call pb_type_string)) (or (eq ty (call pb_type_bytes))
+        (eq ty (call pb_type_message))))
+      (do (call pb_put_varint_u hb (const u64 0)) (return (const unit)))
+      (do))
+    (call pb_emit_scalar_body hb ty (const u64 0))
+    (return (const unit)))
+
+  (fn pb_default_value_size
+    (params (ty u32) (fno u32))
+    (ret u64)
+    (effects)
+    (if (eq ty (call pb_type_group))
+      (do
+        (return (add (call w_tag_size (cast wrap u64 fno) (call pb_wire_sgroup))
+                     (call w_tag_size (cast wrap u64 fno) (call pb_wire_egroup)))))
+      (do))
+    (let wire (call w_type_wire ty))
+    (let ts (call w_tag_size (cast wrap u64 fno) wire))
+    (if (or (eq ty (call pb_type_string)) (or (eq ty (call pb_type_bytes))
+        (eq ty (call pb_type_message))))
+      (do (return (add ts (const u64 1))))
+      (do))
+    (return (add ts (call pb_scalar_body_size ty (const u64 0)))))
+
+  (fn pb_record_present
+    (params (h i64) (schema i64) (fidx u64) (ty u32) (ri u64))
+    (ret bool)
+    (effects alloc)
+    ;; Synthetic map-entry messages always write key and value, even defaults.
+    (if (call pb_schema_msg_map_entry schema (call pb_msg_id h))
+      (do (return (const bool true)))
+      (do))
+    (if (eq (call pb_schema_field_label schema fidx) (call pb_label_repeated))
+      (do (return (const bool true)))
+      (do))
+    (if (call pb_schema_field_has_presence schema fidx)
+      (do (return (const bool true)))
+      (do))
+    (if (eq ty (call pb_type_string))
+      (do (return (ne (call pb_rec_get h ri (const u64 8)) (const u32 0))))
+      (do))
+    (if (eq ty (call pb_type_bytes))
+      (do (return (ne (call pb_rec_get h ri (const u64 8)) (const u32 0))))
+      (do))
+    (if (eq ty (call pb_type_double))
+      (do (return (ne (call pb_rec_val h ri) (const u64 0))))
+      (do))
+    (if (eq ty (call pb_type_float))
+      (do (return (ne (call pb_rec_get h ri (const u64 3)) (const u32 0))))
+      (do))
+    (return (ne (call pb_rec_val h ri) (const u64 0))))
+
+  (fn pb_emit_scalar_body
+    (params (hb i64) (ty u32) (val u64))
+    (ret unit)
+    (effects alloc)
+    (if (or (eq ty (call pb_type_double)) (or (eq ty (call pb_type_fixed64))
+        (eq ty (call pb_type_sfixed64))))
+      (do (call w_put_u64_le hb val) (return (const unit)))
+      (do))
+    (if (or (eq ty (call pb_type_float)) (or (eq ty (call pb_type_fixed32))
+        (eq ty (call pb_type_sfixed32))))
+      (do (call w_put_u32_le hb (cast wrap u32 val)) (return (const unit)))
+      (do))
+    (call pb_emit_varint_scalar hb ty val)
+    (return (const unit)))
+
+  (fn pb_scalar_body_size
+    (params (ty u32) (val u64))
+    (ret u64)
+    (effects)
+    (if (or (eq ty (call pb_type_double)) (or (eq ty (call pb_type_fixed64))
+        (eq ty (call pb_type_sfixed64))))
+      (do (return (const u64 8))) (do))
+    (if (or (eq ty (call pb_type_float)) (or (eq ty (call pb_type_fixed32))
+        (eq ty (call pb_type_sfixed32))))
+      (do (return (const u64 4))) (do))
+    (return (call pb_varint_scalar_size ty val)))
+
+  (fn pb_emit_value
+    (params (h i64) (ri u64) (ty u32) (hb i64))
+    (ret unit)
+    (effects alloc)
+    (let val (call pb_rec_val h ri))
+    (if (eq ty (call pb_type_string))
+      (do
+        (let slen (call pb_rec_get h ri (const u64 8)))
+        (call pb_put_varint_u hb (cast wrap u64 slen))
+        (let spin (call pb_rec_pin h ri))
+        (let soff (call pb_rec_get h ri (const u64 7)))
+        (if (ne spin (const i64 0))
+          (do
+            (let aok (bytes.append_range hb (str.pinned spin) (cast wrap u64 soff)
+                                       (add (cast wrap u64 soff) (cast wrap u64 slen))))
+            (drop aok))
+          (do))
+        (return (const unit)))
+      (do))
+    (if (eq ty (call pb_type_bytes))
+      (do
+        (let blen (call pb_rec_get h ri (const u64 8)))
+        (call pb_put_varint_u hb (cast wrap u64 blen))
+        (let bpin (call pb_rec_pin h ri))
+        (let boff (call pb_rec_get h ri (const u64 7)))
+        (if (ne bpin (const i64 0))
+          (do
+            (let bok (bytes.append_range hb (str.pinned bpin) (cast wrap u64 boff)
+                                        (add (cast wrap u64 boff) (cast wrap u64 blen))))
+            (drop bok))
+          (do))
+        (return (const unit)))
+      (do))
+    (if (eq ty (call pb_type_message))
+      (do
+        (let ch (call pb_rec_child h ri))
+        (let csz (call pb_calc_size_into ch))
+        (call pb_put_varint_u hb csz)
+        (call pb_encode_into ch hb)
+        (return (const unit)))
+      (do))
+    (if (eq ty (call pb_type_group))
+      (do
+        (let gch (call pb_rec_child h ri))
+        (call pb_encode_into gch hb)
+        (return (const unit)))
+      (do))
+    (call pb_emit_scalar_body hb ty val)
+    (return (const unit)))
+
+  (fn pb_value_size
+    (params (h i64) (ri u64) (ty u32))
+    (ret u64)
+    (effects alloc)
+    (if (eq ty (call pb_type_string))
+      (do
+        (let n (cast wrap u64 (call pb_rec_get h ri (const u64 8))))
+        (return (add (call w_varint_size n) n)))
+      (do))
+    (if (eq ty (call pb_type_bytes))
+      (do
+        (let n2 (cast wrap u64 (call pb_rec_get h ri (const u64 8))))
+        (return (add (call w_varint_size n2) n2)))
+      (do))
+    (if (eq ty (call pb_type_message))
+      (do
+        (let csz (call pb_calc_size_into (call pb_rec_child h ri)))
+        (return (add (call w_varint_size csz) csz)))
+      (do))
+    (if (eq ty (call pb_type_group))
+      (do (return (call pb_calc_size_into (call pb_rec_child h ri))))
+      (do))
+    (return (call pb_scalar_body_size ty (call pb_rec_val h ri))))
+
+  (fn pb_packed_payload_size
+    (params (h i64) (fidx u64) (ty u32))
+    (ret u64)
+    (effects alloc)
+    (let want (cast wrap u32 (add fidx (const u64 1))))
+    (let cnt (call pb_h_fcount h))
+    (let total (const u64 0))
+    (let ri (const u64 0))
+    (while (lt ri cnt) (do
+      (if (eq (call pb_rec_get h ri (const u64 2)) want)
+        (do (set total (add total (call pb_scalar_body_size ty (call pb_rec_val h ri)))))
+        (do))
+      (set ri (add ri (const u64 1)))))
+    (return total))
+
+  (fn pb_encode_into
+    (params (h i64) (hb i64))
+    (ret unit)
+    (effects alloc)
+    (let schema (call pb_msg_schema h))
+    (let msg_id (call pb_msg_id h))
+    (let fstart (call pb_schema_msg_field_start schema msg_id))
+    (let fcount (call pb_schema_msg_field_count schema msg_id))
+    (let fi (const u64 0))
+    (while (lt fi fcount) (do
+      (let fidx (add fstart fi))
+      (let fno (call pb_schema_field_number schema fidx))
+      (let ty (call pb_schema_field_type schema fidx))
+      (let want (cast wrap u32 (add fidx (const u64 1))))
+      (let cnt (call pb_h_fcount h))
+      (let is_map_entry_msg (call pb_schema_msg_map_entry schema msg_id))
+      (if (and is_map_entry_msg (not (call pb_has_records_for h fidx)))
+        (do (call pb_emit_default_value hb ty fno))
+        (do
+      (if (call pb_schema_field_is_packed schema fidx)
+        (do
+          (let psz (call pb_packed_payload_size h fidx ty))
+          (if (gt psz (const u64 0))
+            (do
+              (call pb_put_varint_u hb (call w_tag_make (cast wrap u64 fno) (call pb_wire_len)))
+              (call pb_put_varint_u hb psz)
+              (let ri (const u64 0))
+              (while (lt ri cnt) (do
+                (if (eq (call pb_rec_get h ri (const u64 2)) want)
+                  (do (call pb_emit_scalar_body hb ty (call pb_rec_val h ri)))
+                  (do))
+                (set ri (add ri (const u64 1))))))
+            (do)))
+        (do
+          (let wire (if (eq ty (call pb_type_group)) (const u32 3) (call w_type_wire ty)))
+          (let ri2 (const u64 0))
+          (while (lt ri2 cnt) (do
+            (if (eq (call pb_rec_get h ri2 (const u64 2)) want)
+              (do
+                (if (call pb_record_present h schema fidx ty ri2)
+                  (do
+                    (call pb_put_varint_u hb (call w_tag_make (cast wrap u64 fno) wire))
+                    (call pb_emit_value h ri2 ty hb)
+                    (if (eq ty (call pb_type_group))
+                      (do
+                        (call pb_put_varint_u hb (call w_tag_make (cast wrap u64 fno)
+                                                   (call pb_wire_egroup))))
+                      (do)))
+                  (do)))
+              (do))
+            (set ri2 (add ri2 (const u64 1)))))))))
+      (set fi (add fi (const u64 1)))))
+    ;; Unknown fields are emitted verbatim after known fields, in wire order.
+    (let ucnt (call pb_h_fcount h))
+    (let ui (const u64 0))
+    (while (lt ui ucnt) (do
+      (if (ne (band (call pb_rec_flags h ui) (const u32 2)) (const u32 0))
+        (do
+          (let upin (call pb_rec_pin h ui))
+          (let uoff (call pb_rec_get h ui (const u64 7)))
+          (let ulen (call pb_rec_get h ui (const u64 8)))
+          (if (ne upin (const i64 0))
+            (do
+              (let uok (bytes.append_range hb (str.pinned upin) (cast wrap u64 uoff)
+                                         (add (cast wrap u64 uoff) (cast wrap u64 ulen))))
+              (drop uok))
+            (do)))
+        (do))
+      (set ui (add ui (const u64 1)))))
+    (return (const unit)))
+
+  (fn pb_calc_size_into
+    (params (h i64))
+    (ret u64)
+    (effects alloc)
+    (let schema (call pb_msg_schema h))
+    (let msg_id (call pb_msg_id h))
+    (let fstart (call pb_schema_msg_field_start schema msg_id))
+    (let fcount (call pb_schema_msg_field_count schema msg_id))
+    (let total (const u64 0))
+    (let fi (const u64 0))
+    (while (lt fi fcount) (do
+      (let fidx (add fstart fi))
+      (let fno (call pb_schema_field_number schema fidx))
+      (let ty (call pb_schema_field_type schema fidx))
+      (let want (cast wrap u32 (add fidx (const u64 1))))
+      (let cnt (call pb_h_fcount h))
+      (let is_map_entry_msg2 (call pb_schema_msg_map_entry schema msg_id))
+      (if (and is_map_entry_msg2 (not (call pb_has_records_for h fidx)))
+        (do (set total (add total (call pb_default_value_size ty fno))))
+        (do
+      (if (call pb_schema_field_is_packed schema fidx)
+        (do
+          (let psz (call pb_packed_payload_size h fidx ty))
+          (if (gt psz (const u64 0))
+            (do
+              (set total (add total (call w_tag_size (cast wrap u64 fno) (call pb_wire_len))))
+              (set total (add total (add (call w_varint_size psz) psz))))
+            (do)))
+        (do
+          (let wire (if (eq ty (call pb_type_group)) (const u32 3) (call w_type_wire ty)))
+          (let ri (const u64 0))
+          (while (lt ri cnt) (do
+            (if (eq (call pb_rec_get h ri (const u64 2)) want)
+              (do
+                (if (call pb_record_present h schema fidx ty ri)
+                  (do
+                    (set total (add total (call w_tag_size (cast wrap u64 fno) wire)))
+                    (set total (add total (call pb_value_size h ri ty)))
+                    (if (eq ty (call pb_type_group))
+                      (do
+                        (set total (add total (call w_tag_size (cast wrap u64 fno)
+                                                       (call pb_wire_egroup)))))
+                      (do)))
+                  (do)))
+              (do))
+            (set ri (add ri (const u64 1)))))))))
+      (set fi (add fi (const u64 1)))))
+    (let ucnt (call pb_h_fcount h))
+    (let ui (const u64 0))
+    (while (lt ui ucnt) (do
+      (if (ne (band (call pb_rec_flags h ui) (const u32 2)) (const u32 0))
+        (do (set total (add total (cast wrap u64 (call pb_rec_get h ui (const u64 8))))))
+        (do))
+      (set ui (add ui (const u64 1)))))
+    (return total))
+
+  (fn pb_calc_size
+    (doc "Serialized size in bytes of the message handle's canonical encoding.")
+    (params (h i64))
+    (ret u64)
+    (effects alloc)
+    (return (call pb_calc_size_into h)))
+
+  (fn pb_encode
+    (doc "Serialize the message handle to canonical protobuf bytes.")
+    (params (h i64))
+    (ret string)
+    (effects alloc)
+    (let hb (bytes.new (const u64 256)))
+    (call pb_encode_into h hb)
+    (let out (bytes.take_string hb))
+    (bytes.free hb)
+    (return out))
+
+  ;; ------------------------------------------------------------------
+  ;; Reflection accessors
+  ;; ------------------------------------------------------------------
+
+  (fn pb_field_count
+    (doc "Number of decoded/constructed field records, including preserved unknown fields.")
+    (params (h i64))
+    (ret u64)
+    (effects alloc)
+    (return (call pb_h_fcount h)))
+
+  (fn pb_field_number
+    (params (h i64) (i u64))
+    (ret u64)
+    (effects alloc)
+    (return (cast wrap u64 (call pb_rec_get h i (const u64 0)))))
+
+  (fn pb_field_wire_type
+    (params (h i64) (i u64))
+    (ret u64)
+    (effects alloc)
+    (return (cast wrap u64 (call pb_rec_get h i (const u64 1)))))
+
+  (fn pb_field_is_unknown
+    (params (h i64) (i u64))
+    (ret bool)
+    (effects alloc)
+    (return (ne (band (call pb_rec_flags h i) (const u32 2)) (const u32 0))))
+
+  (fn pb_field_schema_index
+    (params (h i64) (i u64))
+    (ret i64)
+    (effects alloc)
+    (let sfp (call pb_rec_get h i (const u64 2)))
+    (if (eq sfp (const u32 0)) (do (return (const i64 -1))) (do))
+    (return (cast wrap i64 (sub sfp (const u32 1)))))
+
+  (fn pb_field_type
+    (params (h i64) (i u64))
+    (ret u32)
+    (effects alloc)
+    (let sfp (call pb_rec_get h i (const u64 2)))
+    (if (eq sfp (const u32 0)) (do (return (const u32 0))) (do))
+    (let schema (call pb_msg_schema h))
+    (return (call pb_schema_field_type schema (cast wrap u64 (sub sfp (const u32 1))))))
+
+  (fn pb_field_u64
+    (params (h i64) (i u64))
+    (ret u64)
+    (effects alloc)
+    (return (call pb_rec_val h i)))
+
+  (fn pb_field_i64
+    (params (h i64) (i u64))
+    (ret i64)
+    (effects alloc)
+    (return (cast wrap i64 (call pb_rec_val h i))))
+
+  (fn pb_field_f64
+    (params (h i64) (i u64))
+    (ret f64)
+    (effects alloc)
+    (let ty (call pb_field_type h i))
+    (if (eq ty (call pb_type_double))
+      (do (return (call w_bits_to_f64 (call pb_rec_val h i))))
+      (do))
+    (if (eq ty (call pb_type_float))
+      (do
+        (let u32v (call pb_rec_get h i (const u64 3)))
+        (return (call w_bits_to_f64 (call w_f32_bits_to_f64_bits u32v))))
+      (do))
+    (return (const f64 0.0)))
+
+  (fn pb_field_f32
+    (params (h i64) (i u64))
+    (ret f32)
+    (effects alloc)
+    (let ty (call pb_field_type h i))
+    (if (eq ty (call pb_type_float))
+      (do
+        (let u32v (call pb_rec_get h i (const u64 3)))
+        (return (call w_bits_to_f32 u32v)))
+      (do))
+    (if (eq ty (call pb_type_double))
+      (do
+        (let f32bits (call w_f64_bits_to_f32_bits (call pb_rec_val h i)))
+        (return (call w_bits_to_f32 f32bits)))
+      (do))
+    (return (const f32 0.0)))
+
+  (fn pb_field_span_off
+    (params (h i64) (i u64))
+    (ret u64)
+    (effects alloc)
+    (return (cast wrap u64 (call pb_rec_get h i (const u64 7)))))
+
+  (fn pb_field_span_len
+    (params (h i64) (i u64))
+    (ret u64)
+    (effects alloc)
+    (return (cast wrap u64 (call pb_rec_get h i (const u64 8)))))
+
+  (fn pb_field_bytes
+    (doc "Zero-copy bytes/string payload span as a string; empty if not length-delimited.")
+    (params (h i64) (i u64))
+    (ret string)
+    (effects alloc)
+    (let pin (call pb_rec_pin h i))
+    (if (eq pin (const i64 0)) (do (return "")) (do))
+    (let off (cast wrap u64 (call pb_rec_get h i (const u64 7))))
+    (let len (cast wrap u64 (call pb_rec_get h i (const u64 8))))
+    (return (str.slice (str.pinned pin) off len)))
+
+  (fn pb_field_string
+    (params (h i64) (i u64))
+    (ret string)
+    (effects alloc)
+    (return (call pb_field_bytes h i)))
+
+  (fn pb_submsg
+    (doc "Borrowed child handle for a nested message/group record; do not free while parent lives.")
+    (params (h i64) (i u64))
+    (ret i64)
+    (effects alloc)
+    (if (ne (band (call pb_rec_flags h i) (const u32 4)) (const u32 0))
+      (do (return (call pb_rec_child h i)))
+      (do))
+    (return (const i64 0)))
+
+  (fn pb_field_message_id
+    (params (h i64) (i u64))
+    (ret u64)
+    (effects alloc)
+    (let fidx (call pb_rec_fidx h i))
+    (if (eq fidx (const u64 18446744073709551615))
+      (do (return (const u64 18446744073709551615)))
+      (do))
+    (let schema (call pb_msg_schema h))
+    (return (call pb_schema_field_msg_id schema fidx)))
+
+  (fn pb_field_find
+    (doc "Find the occurrence-th (0-based) record with field number; -1 when not found.")
+    (params (h i64) (number u32) (occ u64))
+    (ret i64)
+    (effects alloc)
+    (let cnt (call pb_h_fcount h))
+    (let seen (const u64 0))
+    (let i (const u64 0))
+    (while (lt i cnt) (do
+      (if (eq (call pb_rec_get h i (const u64 0)) number)
+        (do
+          (if (eq seen occ) (do (return (cast wrap i64 i))) (do))
+          (set seen (add seen (const u64 1))))
+        (do))
+      (set i (add i (const u64 1)))))
+    (return (const i64 -1)))
+
+  (fn pb_validate_required
+    (params (h i64))
+    (ret bool)
+    (effects alloc)
+    (let schema (call pb_msg_schema h))
+    (let msg_id (call pb_msg_id h))
+    (return (eq (call pb_check_required h schema msg_id) (call pb_ok))))
+
+  ;; ------------------------------------------------------------------
+  ;; Setters (replace existing singular/oneof/field records)
+  ;; ------------------------------------------------------------------
+
+  (fn pb_is_int_like
+    (params (ty u32))
+    (ret bool)
+    (effects)
+    (if (or (eq ty (call pb_type_double)) (or (eq ty (call pb_type_float))
+        (or (eq ty (call pb_type_string)) (or (eq ty (call pb_type_bytes))
+        (or (eq ty (call pb_type_message)) (eq ty (call pb_type_group)))))))
+      (do (return (const bool false)))
+      (do))
+    (return (and (ge ty (const u32 1)) (le ty (const u32 18)))))
+
+  (fn pb_set_scalar_impl
+    (params (h i64) (number u32) (val u64) (mode u32))
+    (ret bool)
+    (effects alloc)
+    (let schema (call pb_msg_schema h))
+    (let msg_id (call pb_msg_id h))
+    (let fidx (call pb_schema_find_field schema msg_id number))
+    (if (eq fidx (const u64 18446744073709551615)) (do (return (const bool false))) (do))
+    (let ty (call pb_schema_field_type schema fidx))
+    (if (not (call pb_is_int_like ty)) (do (return (const bool false))) (do))
+    (let nv (const u64 0))
+    (if (eq mode (const u32 1))
+      (do (set nv (call pb_norm_set_i64 ty (cast wrap i64 val))))
+      (do
+        (if (eq mode (const u32 2))
+          (do (set nv (if (ne val (const u64 0)) (const u64 1) (const u64 0))))
+          (do (set nv (call pb_norm_set_u64 ty val))))))
+    (call pb_clear_for_set h schema fidx)
+    (let wire (call w_type_wire ty))
+    (let sfp (cast wrap u32 (add fidx (const u64 1))))
+    (let ri (call pb_append_record h number wire sfp nv (const i64 0)
+                                   (const u64 0) (const u64 0) (const u32 0) (const i64 0)))
+    (drop ri)
+    (return (const bool true)))
+
+  (fn pb_set_u64
+    (doc "Set a scalar integer/bool/enum field from an unsigned/two's-complement value.")
+    (params (h i64) (number u32) (val u64))
+    (ret bool)
+    (effects alloc)
+    (return (call pb_set_scalar_impl h number val (const u32 0))))
+
+  (fn pb_set_i64
+    (params (h i64) (number u32) (val i64))
+    (ret bool)
+    (effects alloc)
+    (return (call pb_set_scalar_impl h number (cast wrap u64 val) (const u32 1))))
+
+  (fn pb_set_bool
+    (params (h i64) (number u32) (val bool))
+    (ret bool)
+    (effects alloc)
+    (return (call pb_set_scalar_impl h number (if val (const u64 1) (const u64 0)) (const u32 2))))
+
+  (fn pb_set_float_impl
+    (params (h i64) (number u32) (f64bits u64))
+    (ret bool)
+    (effects alloc)
+    (let schema (call pb_msg_schema h))
+    (let msg_id (call pb_msg_id h))
+    (let fidx (call pb_schema_find_field schema msg_id number))
+    (if (eq fidx (const u64 18446744073709551615)) (do (return (const bool false))) (do))
+    (let ty (call pb_schema_field_type schema fidx))
+    (let nv (const u64 0))
+    (if (eq ty (call pb_type_double))
+      (do (set nv f64bits))
+      (do
+        (if (eq ty (call pb_type_float))
+          (do (set nv (cast wrap u64 (call w_f64_bits_to_f32_bits f64bits))))
+          (do (return (const bool false))))))
+    (call pb_clear_for_set h schema fidx)
+    (let wire (call w_type_wire ty))
+    (let sfp (cast wrap u32 (add fidx (const u64 1))))
+    (let ri (call pb_append_record h number wire sfp nv (const i64 0)
+                                   (const u64 0) (const u64 0) (const u32 0) (const i64 0)))
+    (drop ri)
+    (return (const bool true)))
+
+  (fn pb_set_f64
+    (params (h i64) (number u32) (val f64))
+    (ret bool)
+    (effects alloc)
+    (return (call pb_set_float_impl h number (call w_f64_to_bits val))))
+
+  (fn pb_set_f32
+    (doc "Set a float or double field from an f32 value.")
+    (params (h i64) (number u32) (val f32))
+    (ret bool)
+    (effects alloc)
+    (let schema (call pb_msg_schema h))
+    (let msg_id (call pb_msg_id h))
+    (let fidx (call pb_schema_find_field schema msg_id number))
+    (if (eq fidx (const u64 18446744073709551615)) (do (return (const bool false))) (do))
+    (let ty (call pb_schema_field_type schema fidx))
+    (let nv (const u64 0))
+    (if (eq ty (call pb_type_float))
+      (do (set nv (cast wrap u64 (call w_f32_to_bits val))))
+      (do
+        (if (eq ty (call pb_type_double))
+          (do
+            (let fb (call w_f32_to_bits val))
+            (set nv (call w_f32_bits_to_f64_bits fb)))
+          (do (return (const bool false))))))
+    (call pb_clear_for_set h schema fidx)
+    (let wire (call w_type_wire ty))
+    (let sfp (cast wrap u32 (add fidx (const u64 1))))
+    (let ri (call pb_append_record h number wire sfp nv (const i64 0)
+                                   (const u64 0) (const u64 0) (const u32 0) (const i64 0)))
+    (drop ri)
+    (return (const bool true)))
+
+  (fn pb_set_bytes_impl
+    (params (h i64) (number u32) (data string) (check_utf8 bool))
+    (ret bool)
+    (effects alloc)
+    (let schema (call pb_msg_schema h))
+    (let msg_id (call pb_msg_id h))
+    (let fidx (call pb_schema_find_field schema msg_id number))
+    (if (eq fidx (const u64 18446744073709551615)) (do (return (const bool false))) (do))
+    (let ty (call pb_schema_field_type schema fidx))
+    (if (not (or (eq ty (call pb_type_string)) (eq ty (call pb_type_bytes))))
+      (do (return (const bool false)))
+      (do))
+    (if (and check_utf8 (not (call valid data)))
+      (do (return (const bool false)))
+      (do))
+    (call pb_clear_for_set h schema fidx)
+    (let pin (str.pin data))
+    (let len (str.len data))
+    (let sfp (cast wrap u32 (add fidx (const u64 1))))
+    (let ri (call pb_append_record h number (call pb_wire_len) sfp (const u64 0)
+                                   pin (const u64 0) len (const u32 1) (const i64 0)))
+    (drop ri)
+    (return (const bool true)))
+
+  (fn pb_set_bytes
+    (doc "Set a bytes/string field without UTF-8 validation; pins the data zero-copy.")
+    (params (h i64) (number u32) (data string))
+    (ret bool)
+    (effects alloc)
+    (return (call pb_set_bytes_impl h number data (const bool false))))
+
+  (fn pb_set_string
+    (doc "Set a string/bytes field; requires valid UTF-8.")
+    (params (h i64) (number u32) (data string))
+    (ret bool)
+    (effects alloc)
+    (return (call pb_set_bytes_impl h number data (const bool true))))
+
+  (fn pb_set_msg
+    (doc "Set a message/group field and transfer ownership of child to the parent.")
+    (params (h i64) (number u32) (child i64))
+    (ret bool)
+    (effects alloc)
+    (if (eq child (const i64 0)) (do (return (const bool false))) (do))
+    (let schema (call pb_msg_schema h))
+    (let msg_id (call pb_msg_id h))
+    (if (ne (call pb_msg_schema child) schema) (do (return (const bool false))) (do))
+    (let fidx (call pb_schema_find_field schema msg_id number))
+    (if (eq fidx (const u64 18446744073709551615)) (do (return (const bool false))) (do))
+    (let ty (call pb_schema_field_type schema fidx))
+    (if (not (or (eq ty (call pb_type_message)) (eq ty (call pb_type_group))))
+      (do (return (const bool false)))
+      (do))
+    (call pb_clear_for_set h schema fidx)
+    (let wire (if (eq ty (call pb_type_group)) (const u32 3) (const u32 2)))
+    (let sfp (cast wrap u32 (add fidx (const u64 1))))
+    (let ri (call pb_append_record h number wire sfp (const u64 0)
+                                   (const i64 0) (const u64 0) (const u64 0) (const u32 4) child))
+    (drop ri)
+    (return (const bool true)))
+
+  ;; ------------------------------------------------------------------
+  ;; Adders (repeated fields; append without clearing)
+  ;; ------------------------------------------------------------------
+
+  (fn pb_add_scalar_impl
+    (params (h i64) (number u32) (val u64) (mode u32))
+    (ret bool)
+    (effects alloc)
+    (let schema (call pb_msg_schema h))
+    (let msg_id (call pb_msg_id h))
+    (let fidx (call pb_schema_find_field schema msg_id number))
+    (if (eq fidx (const u64 18446744073709551615)) (do (return (const bool false))) (do))
+    (if (ne (call pb_schema_field_label schema fidx) (call pb_label_repeated))
+      (do (return (const bool false)))
+      (do))
+    (let ty (call pb_schema_field_type schema fidx))
+    (if (not (call pb_is_int_like ty)) (do (return (const bool false))) (do))
+    (let nv (const u64 0))
+    (if (eq mode (const u32 1))
+      (do (set nv (call pb_norm_set_i64 ty (cast wrap i64 val))))
+      (do
+        (if (eq mode (const u32 2))
+          (do (set nv (if (ne val (const u64 0)) (const u64 1) (const u64 0))))
+          (do (set nv (call pb_norm_set_u64 ty val))))))
+    (let wire (call w_type_wire ty))
+    (let sfp (cast wrap u32 (add fidx (const u64 1))))
+    (let ri (call pb_append_record h number wire sfp nv (const i64 0)
+                                   (const u64 0) (const u64 0) (const u32 0) (const i64 0)))
+    (drop ri)
+    (return (const bool true)))
+
+  (fn pb_add_u64
+    (params (h i64) (number u32) (val u64))
+    (ret bool)
+    (effects alloc)
+    (return (call pb_add_scalar_impl h number val (const u32 0))))
+
+  (fn pb_add_i64
+    (params (h i64) (number u32) (val i64))
+    (ret bool)
+    (effects alloc)
+    (return (call pb_add_scalar_impl h number (cast wrap u64 val) (const u32 1))))
+
+  (fn pb_add_bool
+    (params (h i64) (number u32) (val bool))
+    (ret bool)
+    (effects alloc)
+    (return (call pb_add_scalar_impl h number (if val (const u64 1) (const u64 0)) (const u32 2))))
+
+  (fn pb_add_float_impl
+    (params (h i64) (number u32) (f64bits u64))
+    (ret bool)
+    (effects alloc)
+    (let schema (call pb_msg_schema h))
+    (let msg_id (call pb_msg_id h))
+    (let fidx (call pb_schema_find_field schema msg_id number))
+    (if (eq fidx (const u64 18446744073709551615)) (do (return (const bool false))) (do))
+    (if (ne (call pb_schema_field_label schema fidx) (call pb_label_repeated))
+      (do (return (const bool false)))
+      (do))
+    (let ty (call pb_schema_field_type schema fidx))
+    (let nv (const u64 0))
+    (if (eq ty (call pb_type_double))
+      (do (set nv f64bits))
+      (do
+        (if (eq ty (call pb_type_float))
+          (do (set nv (cast wrap u64 (call w_f64_bits_to_f32_bits f64bits))))
+          (do (return (const bool false))))))
+    (let wire (call w_type_wire ty))
+    (let sfp (cast wrap u32 (add fidx (const u64 1))))
+    (let ri (call pb_append_record h number wire sfp nv (const i64 0)
+                                   (const u64 0) (const u64 0) (const u32 0) (const i64 0)))
+    (drop ri)
+    (return (const bool true)))
+
+  (fn pb_add_f64
+    (params (h i64) (number u32) (val f64))
+    (ret bool)
+    (effects alloc)
+    (return (call pb_add_float_impl h number (call w_f64_to_bits val))))
+
+  (fn pb_add_f32
+    (params (h i64) (number u32) (val f32))
+    (ret bool)
+    (effects alloc)
+    (let schema (call pb_msg_schema h))
+    (let msg_id (call pb_msg_id h))
+    (let fidx (call pb_schema_find_field schema msg_id number))
+    (if (eq fidx (const u64 18446744073709551615)) (do (return (const bool false))) (do))
+    (if (ne (call pb_schema_field_label schema fidx) (call pb_label_repeated))
+      (do (return (const bool false)))
+      (do))
+    (let ty (call pb_schema_field_type schema fidx))
+    (let nv (const u64 0))
+    (if (eq ty (call pb_type_float))
+      (do (set nv (cast wrap u64 (call w_f32_to_bits val))))
+      (do
+        (if (eq ty (call pb_type_double))
+          (do
+            (let fb2 (call w_f32_to_bits val))
+            (set nv (call w_f32_bits_to_f64_bits fb2)))
+          (do (return (const bool false))))))
+    (let wire (call w_type_wire ty))
+    (let sfp (cast wrap u32 (add fidx (const u64 1))))
+    (let ri (call pb_append_record h number wire sfp nv (const i64 0)
+                                   (const u64 0) (const u64 0) (const u32 0) (const i64 0)))
+    (drop ri)
+    (return (const bool true)))
+
+  (fn pb_add_bytes_impl
+    (params (h i64) (number u32) (data string) (check_utf8 bool))
+    (ret bool)
+    (effects alloc)
+    (let schema (call pb_msg_schema h))
+    (let msg_id (call pb_msg_id h))
+    (let fidx (call pb_schema_find_field schema msg_id number))
+    (if (eq fidx (const u64 18446744073709551615)) (do (return (const bool false))) (do))
+    (if (ne (call pb_schema_field_label schema fidx) (call pb_label_repeated))
+      (do (return (const bool false)))
+      (do))
+    (let ty (call pb_schema_field_type schema fidx))
+    (if (not (or (eq ty (call pb_type_string)) (eq ty (call pb_type_bytes))))
+      (do (return (const bool false)))
+      (do))
+    (if (and check_utf8 (not (call valid data)))
+      (do (return (const bool false)))
+      (do))
+    (let pin (str.pin data))
+    (let len (str.len data))
+    (let sfp (cast wrap u32 (add fidx (const u64 1))))
+    (let ri (call pb_append_record h number (call pb_wire_len) sfp (const u64 0)
+                                   pin (const u64 0) len (const u32 1) (const i64 0)))
+    (drop ri)
+    (return (const bool true)))
+
+  (fn pb_add_bytes
+    (params (h i64) (number u32) (data string))
+    (ret bool)
+    (effects alloc)
+    (return (call pb_add_bytes_impl h number data (const bool false))))
+
+  (fn pb_add_string
+    (params (h i64) (number u32) (data string))
+    (ret bool)
+    (effects alloc)
+    (return (call pb_add_bytes_impl h number data (const bool true))))
+
+  (fn pb_add_msg
+    (doc "Append a child message/group to a repeated field and transfer ownership.")
+    (params (h i64) (number u32) (child i64))
+    (ret bool)
+    (effects alloc)
+    (if (eq child (const i64 0)) (do (return (const bool false))) (do))
+    (let schema (call pb_msg_schema h))
+    (let msg_id (call pb_msg_id h))
+    (if (ne (call pb_msg_schema child) schema) (do (return (const bool false))) (do))
+    (let fidx (call pb_schema_find_field schema msg_id number))
+    (if (eq fidx (const u64 18446744073709551615)) (do (return (const bool false))) (do))
+    (if (ne (call pb_schema_field_label schema fidx) (call pb_label_repeated))
+      (do (return (const bool false)))
+      (do))
+    (let ty (call pb_schema_field_type schema fidx))
+    (if (not (or (eq ty (call pb_type_message)) (eq ty (call pb_type_group))))
+      (do (return (const bool false)))
+      (do))
+    (let wire (if (eq ty (call pb_type_group)) (const u32 3) (const u32 2)))
+    (let sfp (cast wrap u32 (add fidx (const u64 1))))
+    (let ri (call pb_append_record h number wire sfp (const u64 0)
+                                   (const i64 0) (const u64 0) (const u64 0) (const u32 4) child))
+    (drop ri)
+    (return (const bool true)))
+
+  (fn pb_encode_to_buffer
+    (doc "Encode into a caller-supplied reusable bytes buffer (truncated first); returns byte length.")
+    (params (h i64) (hb i64))
+    (ret u64)
+    (effects alloc)
+    (let tok (bytes.truncate hb (const u64 0)))
+    (drop tok)
+    (call pb_encode_into h hb)
+    (return (bytes.len hb)))
+)

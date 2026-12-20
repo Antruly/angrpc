@@ -1,0 +1,1134 @@
+(anl 1
+  (module angrpc.schema)
+
+  (import "model.anl"
+    (only pb_ok pb_err_truncated pb_err_schema pb_err_field_number pb_err_arg
+          pb_schema_result
+          pb_type_message pb_type_enum pb_type_group
+          pb_label_repeated
+          pb_wire_varint pb_wire_fixed64 pb_wire_len pb_wire_fixed32
+          lo32 hi32 join64 none32))
+  (import "wire.anl"
+    (only w_varint_get w_tag_number w_tag_wire w_tag_valid_number
+          w_sext32 w_type_packable w_field_is_map_entry))
+
+  ;; ------------------------------------------------------------------
+  ;; Schema handle layout (std.vec of u32)
+  ;;
+  ;; Header (16 u32):
+  ;;   0 msg_count          1 field_count       2 oneof_count
+  ;;   3 src_pin_lo         4 src_pin_hi        5 names_pin_lo
+  ;;   6 names_pin_hi       7 enum_count        8 enum_value_count
+  ;;   9 msg_table_off     10 field_table_off  11 oneof_table_off
+  ;;  12 enum_table_off    13 eval_table_off   14 any_proto3
+  ;;  15 reserved
+  ;;
+  ;; Message record (12 u32):
+  ;;   0 name_off  1 name_len  2 full_off  3 full_len
+  ;;   4 field_start  5 field_count  6 oneof_start  7 oneof_count
+  ;;   8 flags (bit0 map_entry)  9 proto3
+  ;;
+  ;; Field record (16 u32):
+  ;;   0 name_off  1 name_len  2 number  3 type  4 label
+  ;;   5 oneof_global_plus1  6 packed_opt (0 unspecified, 1 true, 2 false)
+  ;;   7 msg_type_id_plus1  8 enum_type_id_plus1
+  ;;   9 type_name_off  10 type_name_len  11 default_off  12 default_len
+  ;;   13 proto3_optional  14 flags  15 reserved
+  ;;   flags: bit0 proto3, bit1 in_oneof, bit2 proto3_optional,
+  ;;          bit3 map field, bit4 has_presence
+  ;;
+  ;; Oneof record (4 u32): 0 name_off 1 name_len
+  ;; Enum record (8 u32): 0 name_off 1 name_len 2 full_off 3 full_len
+  ;;                      4 value_start 5 value_count
+  ;; Enum value record (4 u32): 0 name_off 1 name_len 2 number_bits
+  ;; ------------------------------------------------------------------
+
+  (fn s_hdr_size (params) (ret u64) (effects) (return (const u64 16)))
+  (fn s_msg_size (params) (ret u64) (effects) (return (const u64 12)))
+  (fn s_field_size (params) (ret u64) (effects) (return (const u64 16)))
+  (fn s_oneof_size (params) (ret u64) (effects) (return (const u64 4)))
+  (fn s_enum_size (params) (ret u64) (effects) (return (const u64 8)))
+  (fn s_eval_size (params) (ret u64) (effects) (return (const u64 4)))
+
+  (fn vg (params (v i64) (i u64)) (ret u32) (effects alloc)
+    (return (vec.get_u32 v i (const u32 0))))
+
+  (fn vs (params (v i64) (i u64) (x u32)) (ret unit) (effects alloc)
+    (let ok (vec.set_u32 v i x))
+    (drop ok)
+    (return (const unit)))
+
+  (fn vp (params (v i64) (x u32)) (ret unit) (effects alloc)
+    (let ok (vec.push_u32 v x))
+    (drop ok)
+    (return (const unit)))
+
+  (fn vp0n (params (v i64) (n u64)) (ret unit) (effects alloc)
+    (let i (const u64 0))
+    (while (lt i n) (do
+      (call vp v (const u32 0))
+      (set i (add i (const u64 1)))))
+    (return (const unit)))
+
+  (fn udiv (params (a u64) (b u64)) (ret u64) (effects)
+    (return (match (div a b) (ok v) v (err) (const u64 0))))
+
+  (fn s_streq (params (a string) (b string)) (ret bool) (effects)
+    (let n (str.len a))
+    (if (ne n (str.len b)) (do (return (const bool false))) (do))
+    (let i (const u64 0))
+    (while (lt i n) (do
+      (if (ne (str.byte_at a i) (str.byte_at b i))
+        (do (return (const bool false)))
+        (do))
+      (set i (add i (const u64 1)))))
+    (return (const bool true)))
+
+  ;; ------------------------------------------------------------------
+  ;; Schema table accessors (final assembled handle)
+  ;; ------------------------------------------------------------------
+
+  (fn pb_schema_msg_count (params (s i64)) (ret u64) (effects alloc)
+    (return (cast wrap u64 (call vg s (const u64 0)))))
+  (fn pb_schema_field_count_all (params (s i64)) (ret u64) (effects alloc)
+    (return (cast wrap u64 (call vg s (const u64 1)))))
+  (fn pb_schema_enum_count (params (s i64)) (ret u64) (effects alloc)
+    (return (cast wrap u64 (call vg s (const u64 7)))))
+  (fn pb_schema_msg_table (params (s i64)) (ret u64) (effects alloc)
+    (return (cast wrap u64 (call vg s (const u64 9)))))
+  (fn pb_schema_field_table (params (s i64)) (ret u64) (effects alloc)
+    (return (cast wrap u64 (call vg s (const u64 10)))))
+  (fn pb_schema_oneof_table (params (s i64)) (ret u64) (effects alloc)
+    (return (cast wrap u64 (call vg s (const u64 11)))))
+  (fn pb_schema_enum_table (params (s i64)) (ret u64) (effects alloc)
+    (return (cast wrap u64 (call vg s (const u64 12)))))
+  (fn pb_schema_eval_table (params (s i64)) (ret u64) (effects alloc)
+    (return (cast wrap u64 (call vg s (const u64 13)))))
+
+  (fn pb_schema_any_proto3 (params (s i64)) (ret bool) (effects alloc)
+    (return (ne (call vg s (const u64 14)) (const u32 0))))
+
+  (fn s_msg_slot (params (s i64) (mid u64) (slot u64)) (ret u32) (effects alloc)
+    (let base (call pb_schema_msg_table s))
+    (return (call vg s (add base (add (mul mid (call s_msg_size)) slot)))))
+  (fn s_msg_set (params (s i64) (mid u64) (slot u64) (x u32)) (ret unit) (effects alloc)
+    (let base (call pb_schema_msg_table s))
+    (call vs s (add base (add (mul mid (call s_msg_size)) slot)) x)
+    (return (const unit)))
+
+  (fn s_field_slot (params (s i64) (fidx u64) (slot u64)) (ret u32) (effects alloc)
+    (let base (call pb_schema_field_table s))
+    (return (call vg s (add base (add (mul fidx (call s_field_size)) slot)))))
+  (fn s_field_set (params (s i64) (fidx u64) (slot u64) (x u32)) (ret unit) (effects alloc)
+    (let base (call pb_schema_field_table s))
+    (call vs s (add base (add (mul fidx (call s_field_size)) slot)) x)
+    (return (const unit)))
+
+  (fn s_oneof_slot (params (s i64) (oid u64) (slot u64)) (ret u32) (effects alloc)
+    (let base (call pb_schema_oneof_table s))
+    (return (call vg s (add base (add (mul oid (call s_oneof_size)) slot)))))
+
+  (fn s_enum_slot (params (s i64) (eid u64) (slot u64)) (ret u32) (effects alloc)
+    (let base (call pb_schema_enum_table s))
+    (return (call vg s (add base (add (mul eid (call s_enum_size)) slot)))))
+
+  (fn s_name_str (params (s i64)) (ret string) (effects alloc)
+    (let p (call join64 (call vg s (const u64 5)) (call vg s (const u64 6))))
+    (return (str.pinned (cast wrap i64 p))))
+  (fn s_src_str (params (s i64)) (ret string) (effects alloc)
+    (let p (call join64 (call vg s (const u64 3)) (call vg s (const u64 4))))
+    (return (str.pinned (cast wrap i64 p))))
+
+  (fn pb_schema_msg_name
+    (params (s i64) (mid u64))
+    (ret string)
+    (effects alloc)
+    (let src (call s_src_str s))
+    (return (str.slice src (cast wrap u64 (call s_msg_slot s mid (const u64 0)))
+                       (cast wrap u64 (call s_msg_slot s mid (const u64 1))))))
+
+  (fn pb_schema_msg_full_name
+    (params (s i64) (mid u64))
+    (ret string)
+    (effects alloc)
+    (let ns (call s_name_str s))
+    (return (str.slice ns (cast wrap u64 (call s_msg_slot s mid (const u64 2)))
+                      (cast wrap u64 (call s_msg_slot s mid (const u64 3))))))
+
+  (fn pb_schema_enum_full_name
+    (params (s i64) (eid u64))
+    (ret string)
+    (effects alloc)
+    (let ns (call s_name_str s))
+    (return (str.slice ns (cast wrap u64 (call s_enum_slot s eid (const u64 2)))
+                      (cast wrap u64 (call s_enum_slot s eid (const u64 3))))))
+
+  (fn pb_schema_msg_proto3
+    (inline)
+    (params (s i64) (mid u64))
+    (ret bool)
+    (effects alloc)
+    (return (ne (call s_msg_slot s mid (const u64 9)) (const u32 0))))
+
+  (fn pb_schema_msg_map_entry
+    (inline)
+    (params (s i64) (mid u64))
+    (ret bool)
+    (effects alloc)
+    (return (ne (band (call s_msg_slot s mid (const u64 8)) (const u32 1)) (const u32 0))))
+
+  (fn pb_schema_msg_field_start
+    (inline)
+    (params (s i64) (mid u64)) (ret u64) (effects alloc)
+    (return (cast wrap u64 (call s_msg_slot s mid (const u64 4)))))
+  (fn pb_schema_msg_field_count
+    (inline)
+    (params (s i64) (mid u64)) (ret u64) (effects alloc)
+    (return (cast wrap u64 (call s_msg_slot s mid (const u64 5)))))
+  (fn pb_schema_msg_oneof_start
+    (params (s i64) (mid u64)) (ret u64) (effects alloc)
+    (return (cast wrap u64 (call s_msg_slot s mid (const u64 6)))))
+  (fn pb_schema_msg_oneof_count
+    (params (s i64) (mid u64)) (ret u64) (effects alloc)
+    (return (cast wrap u64 (call s_msg_slot s mid (const u64 7)))))
+
+  (fn pb_schema_field_name
+    (params (s i64) (fidx u64))
+    (ret string)
+    (effects alloc)
+    (let src (call s_src_str s))
+    (return (str.slice src (cast wrap u64 (call s_field_slot s fidx (const u64 0)))
+                       (cast wrap u64 (call s_field_slot s fidx (const u64 1))))))
+
+  (fn pb_schema_field_number
+    (inline)
+    (params (s i64) (fidx u64))
+    (ret u32)
+    (effects alloc)
+    (return (call s_field_slot s fidx (const u64 2))))
+
+  (fn pb_schema_field_type
+    (inline)
+    (params (s i64) (fidx u64))
+    (ret u32)
+    (effects alloc)
+    (return (call s_field_slot s fidx (const u64 3))))
+
+  (fn pb_schema_field_label
+    (inline)
+    (params (s i64) (fidx u64))
+    (ret u32)
+    (effects alloc)
+    (return (call s_field_slot s fidx (const u64 4))))
+
+  (fn pb_schema_field_oneof
+    (inline)
+    (params (s i64) (fidx u64))
+    (ret i64)
+    (effects alloc)
+    (let x (call s_field_slot s fidx (const u64 5)))
+    (if (eq x (const u32 0)) (do (return (const i64 -1))) (do))
+    (return (sub (cast wrap i64 x) (const i64 1))))
+
+  (fn pb_schema_field_packed_opt
+    (inline)
+    (params (s i64) (fidx u64))
+    (ret u32)
+    (effects alloc)
+    (return (call s_field_slot s fidx (const u64 6))))
+
+  (fn pb_schema_field_msg_id
+    (inline)
+    (params (s i64) (fidx u64))
+    (ret u64)
+    (effects alloc)
+    (let x (call s_field_slot s fidx (const u64 7)))
+    (if (eq x (const u32 0)) (do (return (const u64 18446744073709551615))) (do))
+    (return (sub (cast wrap u64 x) (const u64 1))))
+
+  (fn pb_schema_field_enum_id
+    (inline)
+    (params (s i64) (fidx u64))
+    (ret u64)
+    (effects alloc)
+    (let x (call s_field_slot s fidx (const u64 8)))
+    (if (eq x (const u32 0)) (do (return (const u64 18446744073709551615))) (do))
+    (return (sub (cast wrap u64 x) (const u64 1))))
+
+  (fn pb_schema_field_flags
+    (inline)
+    (params (s i64) (fidx u64))
+    (ret u32)
+    (effects alloc)
+    (return (call s_field_slot s fidx (const u64 14))))
+
+  (fn pb_schema_field_proto3
+    (inline)
+    (params (s i64) (fidx u64))
+    (ret bool)
+    (effects alloc)
+    (return (ne (band (call pb_schema_field_flags s fidx) (const u32 1)) (const u32 0))))
+
+  (fn pb_schema_field_is_map
+    (params (s i64) (fidx u64))
+    (ret bool)
+    (effects alloc)
+    (return (ne (band (call pb_schema_field_flags s fidx) (const u32 8)) (const u32 0))))
+
+  (fn pb_schema_field_in_oneof
+    (inline)
+    (params (s i64) (fidx u64))
+    (ret bool)
+    (effects alloc)
+    (return (ne (band (call pb_schema_field_flags s fidx) (const u32 2)) (const u32 0))))
+
+  (fn pb_schema_field_is_packed
+    (params (s i64) (fidx u64))
+    (ret bool)
+    (effects alloc)
+    (return (ne (band (call pb_schema_field_flags s fidx) (const u32 32)) (const u32 0))))
+
+  (fn pb_schema_field_has_presence
+    (doc "True when an explicitly present default value must be serialized.")
+    (params (s i64) (fidx u64))
+    (ret bool)
+    (effects alloc)
+    (return (ne (band (call pb_schema_field_flags s fidx) (const u32 16)) (const u32 0))))
+
+  (fn pb_schema_find_msg
+    (doc "Find a message id by fully qualified name (no leading dot). U64_MAX if absent.")
+    (params (s i64) (name string))
+    (ret u64)
+    (effects alloc)
+    (let n (call pb_schema_msg_count s))
+    (let i (const u64 0))
+    (while (lt i n) (do
+      (if (call s_streq (call pb_schema_msg_full_name s i) name)
+        (do (return i))
+        (do))
+      (set i (add i (const u64 1)))))
+    (return (const u64 18446744073709551615)))
+
+  (fn pb_schema_find_field
+    (doc "Find a field index inside a message by field number. U64_MAX if absent.")
+    (params (s i64) (mid u64) (number u32))
+    (ret u64)
+    (effects alloc)
+    (let start (call pb_schema_msg_field_start s mid))
+    (let cnt (call pb_schema_msg_field_count s mid))
+    (let i (const u64 0))
+    (while (lt i cnt) (do
+      (if (eq (call pb_schema_field_number s (add start i)) number)
+        (do (return (add start i)))
+        (do))
+      (set i (add i (const u64 1)))))
+    (return (const u64 18446744073709551615)))
+
+  ;; ------------------------------------------------------------------
+  ;; FileDescriptorSet raw field scanner
+  ;; ------------------------------------------------------------------
+
+  (type struct fds_raw
+    (field code i64)
+    (field number u32)
+    (field wire u32)
+    (field val u64)
+    (field off u64)
+    (field len u64)
+    (field next u64))
+
+  (fn fds_raw_zero (params) (ret fds_raw) (effects)
+    (return (make fds_raw
+              (field code (const i64 0))
+              (field number (const u32 0))
+              (field wire (const u32 0))
+              (field val (const u64 0))
+              (field off (const u64 0))
+              (field len (const u64 0))
+              (field next (const u64 0)))))
+
+  (fn fds_raw_next
+    (params (src string) (pos u64) (end u64))
+    (ret fds_raw)
+    (effects)
+    (let tr (call w_varint_get src pos end))
+    (if (ne (get tr code) (call pb_ok))
+      (do
+        (return (make fds_raw
+                  (field code (get tr code))
+                  (field number (const u32 0)) (field wire (const u32 0))
+                  (field val (const u64 0)) (field off pos)
+                  (field len (const u64 0)) (field next (get tr pos)))))
+      (do))
+    (let tag (get tr val))
+    (let p1 (get tr pos))
+    (let fno (call w_tag_number tag))
+    (let wire (call w_tag_wire tag))
+    (if (not (call w_tag_valid_number fno))
+      (do
+        (return (make fds_raw
+                  (field code (call pb_err_schema))
+                  (field number (const u32 0)) (field wire wire)
+                  (field val (const u64 0)) (field off pos)
+                  (field len (const u64 0)) (field next p1))))
+      (do))
+    (if (eq wire (call pb_wire_varint))
+      (do
+        (let vr (call w_varint_get src p1 end))
+        (if (ne (get vr code) (call pb_ok))
+          (do
+            (return (make fds_raw
+                      (field code (get vr code))
+                      (field number (call lo32 fno)) (field wire wire)
+                      (field val (const u64 0)) (field off p1)
+                      (field len (const u64 0)) (field next (get vr pos)))))
+          (do))
+        (return (make fds_raw
+                  (field code (call pb_ok))
+                  (field number (call lo32 fno)) (field wire wire)
+                  (field val (get vr val)) (field off p1)
+                  (field len (const u64 0)) (field next (get vr pos)))))
+      (do))
+    (if (eq wire (call pb_wire_len))
+      (do
+        (let lr (call w_varint_get src p1 end))
+        (if (ne (get lr code) (call pb_ok))
+          (do
+            (return (make fds_raw
+                      (field code (get lr code))
+                      (field number (call lo32 fno)) (field wire wire)
+                      (field val (const u64 0)) (field off p1)
+                      (field len (const u64 0)) (field next (get lr pos)))))
+          (do))
+        (let lv (get lr val))
+        (let p2 (get lr pos))
+        (if (or (gt lv (sub end p2)) (gt (add p2 lv) end))
+          (do
+            (return (make fds_raw
+                      (field code (call pb_err_truncated))
+                      (field number (call lo32 fno)) (field wire wire)
+                      (field val (const u64 0)) (field off p2)
+                      (field len lv) (field next p2))))
+          (do))
+        (return (make fds_raw
+                  (field code (call pb_ok))
+                  (field number (call lo32 fno)) (field wire wire)
+                  (field val lv) (field off p2)
+                  (field len lv) (field next (add p2 lv)))))
+      (do))
+    (if (eq wire (call pb_wire_fixed64))
+      (do
+        (if (gt (const u64 8) (sub end p1))
+          (do
+            (return (make fds_raw
+                      (field code (call pb_err_truncated))
+                      (field number (call lo32 fno)) (field wire wire)
+                      (field val (const u64 0)) (field off p1)
+                      (field len (const u64 0)) (field next end))))
+          (do))
+        (return (make fds_raw
+                  (field code (call pb_ok))
+                  (field number (call lo32 fno)) (field wire wire)
+                  (field val (str.load_u64_le src p1)) (field off p1)
+                  (field len (const u64 8)) (field next (add p1 (const u64 8))))))
+      (do))
+    (if (eq wire (call pb_wire_fixed32))
+      (do
+        (if (gt (const u64 4) (sub end p1))
+          (do
+            (return (make fds_raw
+                      (field code (call pb_err_truncated))
+                      (field number (call lo32 fno)) (field wire wire)
+                      (field val (const u64 0)) (field off p1)
+                      (field len (const u64 0)) (field next end))))
+          (do))
+        (return (make fds_raw
+                  (field code (call pb_ok))
+                  (field number (call lo32 fno)) (field wire wire)
+                  (field val (cast wrap u64 (str.load_u32_le src p1))) (field off p1)
+                  (field len (const u64 4)) (field next (add p1 (const u64 4))))))
+      (do))
+    (return (make fds_raw
+              (field code (call pb_err_schema))
+              (field number (call lo32 fno)) (field wire wire)
+              (field val (const u64 0)) (field off pos)
+              (field len (const u64 0)) (field next p1))))
+
+  ;; ------------------------------------------------------------------
+  ;; Descriptor parsing
+  ;; ------------------------------------------------------------------
+
+  (fn fds_msg_options_map_entry
+    (params (src string) (off u64) (end u64))
+    (ret bool)
+    (effects)
+    (let pos off)
+    (let res (const bool false))
+    (let code (const i64 0))
+    (while (and (eq code (call pb_ok)) (lt pos end)) (do
+      (let rf (call fds_raw_next src pos end))
+      (set code (get rf code))
+      (if (eq code (call pb_ok))
+        (do
+          (if (and (eq (get rf number) (const u32 7)) (eq (get rf wire) (call pb_wire_varint)))
+            (do (if (ne (get rf val) (const u64 0)) (do (set res (const bool true))) (do)))
+            (do))
+          (set pos (get rf next)))
+        (do))))
+    (return res))
+
+  (fn fds_field_options_packed
+    (params (src string) (off u64) (end u64))
+    (ret u32)
+    (effects)
+    (let pos off)
+    (let res (const u32 0))
+    (let code (const i64 0))
+    (while (and (eq code (call pb_ok)) (lt pos end)) (do
+      (let rf (call fds_raw_next src pos end))
+      (set code (get rf code))
+      (if (eq code (call pb_ok))
+        (do
+          (if (and (eq (get rf number) (const u32 2)) (eq (get rf wire) (call pb_wire_varint)))
+            (do
+              (if (ne (get rf val) (const u64 0))
+                (do (set res (const u32 1)))
+                (do (set res (const u32 2)))))
+            (do))
+          (set pos (get rf next)))
+        (do))))
+    (return res))
+
+  (fn fds_parse_enum_value
+    (params (src string) (off u64) (end u64) (evalv i64))
+    (ret i64)
+    (effects alloc)
+    (let pos off)
+    (let code (const i64 0))
+    (let noff (const u64 0))
+    (let nlen (const u64 0))
+    (let nbits (const u32 0))
+    (while (and (eq code (call pb_ok)) (lt pos end)) (do
+      (let rf (call fds_raw_next src pos end))
+      (set code (get rf code))
+      (if (eq code (call pb_ok))
+        (do
+          (let fn (get rf number))
+          (if (and (eq fn (const u32 1)) (eq (get rf wire) (call pb_wire_len)))
+            (do (set noff (get rf off)) (set nlen (get rf len)))
+            (do))
+          (if (and (eq fn (const u32 2)) (eq (get rf wire) (call pb_wire_varint)))
+            (do (set nbits (call lo32 (get rf val))))
+            (do))
+          (set pos (get rf next)))
+        (do))))
+    (if (eq code (call pb_ok))
+      (do
+        (call vp evalv (cast wrap u32 noff))
+        (call vp evalv (cast wrap u32 nlen))
+        (call vp evalv nbits)
+        (call vp evalv (const u32 0)))
+      (do))
+    (return code))
+
+  (fn fds_parse_enum_desc
+    (params (src string) (off u64) (end u64) (parent_full string)
+            (enumv i64) (evalv i64) (names i64))
+    (ret i64)
+    (effects alloc)
+    (let pos off)
+    (let code (const i64 0))
+    (let noff (const u64 0))
+    (let nlen (const u64 0))
+    (let has_name (const bool false))
+    (let eid (call udiv (vec.len_u32 enumv) (call s_enum_size)))
+    (call vp0n enumv (call s_enum_size))
+    (let vstart (call udiv (vec.len_u32 evalv) (call s_eval_size)))
+    (while (and (eq code (call pb_ok)) (lt pos end)) (do
+      (let rf (call fds_raw_next src pos end))
+      (set code (get rf code))
+      (if (eq code (call pb_ok))
+        (do
+          (let fn (get rf number))
+          (if (and (eq fn (const u32 1)) (eq (get rf wire) (call pb_wire_len)))
+            (do (set noff (get rf off)) (set nlen (get rf len)) (set has_name (const bool true)))
+            (do))
+          (if (and (eq fn (const u32 2)) (eq (get rf wire) (call pb_wire_len)))
+            (do (set code (call fds_parse_enum_value src (get rf off) (get rf next) evalv)))
+            (do))
+          (set pos (get rf next)))
+        (do))))
+    (if (and (eq code (call pb_ok)) (not has_name))
+      (do (set code (call pb_err_schema)))
+      (do))
+    (if (eq code (call pb_ok))
+      (do
+        (let nm (str.slice src noff nlen))
+        (let full (if (gt (str.len parent_full) (const u64 0))
+                      (str.concat (str.concat parent_full ".") nm) nm))
+        (let foff (bytes.len names))
+        (let aok (bytes.append_str names full))
+        (drop aok)
+        (let base (mul eid (call s_enum_size)))
+        (call vs enumv (add base (const u64 0)) (cast wrap u32 noff))
+        (call vs enumv (add base (const u64 1)) (cast wrap u32 nlen))
+        (call vs enumv (add base (const u64 2)) (cast wrap u32 foff))
+        (call vs enumv (add base (const u64 3)) (cast wrap u32 (str.len full)))
+        (call vs enumv (add base (const u64 4)) (cast wrap u32 vstart))
+        (let vend (call udiv (vec.len_u32 evalv) (call s_eval_size)))
+        (call vs enumv (add base (const u64 5)) (cast wrap u32 (sub vend vstart))))
+      (do))
+    (return code))
+
+  (fn fds_parse_field_desc
+    (params (src string) (off u64) (end u64) (oneof_base u64) (oneof_count u64)
+            (proto3 bool) (fieldv i64))
+    (ret i64)
+    (effects alloc)
+    (let pos off)
+    (let code (const i64 0))
+    (let noff (const u64 0)) (let nlen (const u64 0)) (let has_name (const bool false))
+    (let tn_off (const u64 0)) (let tn_len (const u64 0))
+    (let def_off (const u64 0)) (let def_len (const u64 0))
+    (let num32 (const u32 0)) (let num_ok (const bool false))
+    (let label (const u32 0)) (let ty (const u32 0))
+    (let packed_opt (const u32 0))
+    (let has_oneof (const bool false)) (let oneof_local (const u64 0))
+    (let p3opt (const bool false))
+    (while (and (eq code (call pb_ok)) (lt pos end)) (do
+      (let rf (call fds_raw_next src pos end))
+      (set code (get rf code))
+      (if (eq code (call pb_ok))
+        (do
+          (let fn (get rf number))
+          (if (and (eq fn (const u32 1)) (eq (get rf wire) (call pb_wire_len)))
+            (do (set noff (get rf off)) (set nlen (get rf len)) (set has_name (const bool true)))
+            (do))
+          (if (and (eq fn (const u32 3)) (eq (get rf wire) (call pb_wire_varint)))
+            (do
+              (let nv (call w_sext32 (get rf val)))
+              (set num_ok (and (ge nv (const i64 1)) (le nv (const i64 536870911))))
+              (if (and (ge nv (const i64 19000)) (le nv (const i64 19999)))
+                (do (set num_ok (const bool false)))
+                (do))
+              (set num32 (call lo32 (get rf val))))
+            (do))
+          (if (and (eq fn (const u32 4)) (eq (get rf wire) (call pb_wire_varint)))
+            (do (set label (call lo32 (get rf val)))) (do))
+          (if (and (eq fn (const u32 5)) (eq (get rf wire) (call pb_wire_varint)))
+            (do (set ty (call lo32 (get rf val)))) (do))
+          (if (and (eq fn (const u32 6)) (eq (get rf wire) (call pb_wire_len)))
+            (do (set tn_off (get rf off)) (set tn_len (get rf len))) (do))
+          (if (and (eq fn (const u32 7)) (eq (get rf wire) (call pb_wire_len)))
+            (do (set def_off (get rf off)) (set def_len (get rf len))) (do))
+          (if (and (eq fn (const u32 8)) (eq (get rf wire) (call pb_wire_len)))
+            (do (set packed_opt (call fds_field_options_packed src (get rf off) (get rf next))))
+            (do))
+          (if (and (eq fn (const u32 9)) (eq (get rf wire) (call pb_wire_varint)))
+            (do
+              (set has_oneof (const bool true))
+              (set oneof_local (cast wrap u64 (call lo32 (get rf val)))))
+            (do))
+          (if (and (eq fn (const u32 17)) (eq (get rf wire) (call pb_wire_varint)))
+            (do (set p3opt (ne (get rf val) (const u64 0)))) (do))
+          (set pos (get rf next)))
+        (do))))
+    (if (and (eq code (call pb_ok)) (not has_name)) (do (set code (call pb_err_schema))) (do))
+    (if (and (eq code (call pb_ok)) (not num_ok)) (do (set code (call pb_err_field_number))) (do))
+    (if (and (eq code (call pb_ok)) (or (lt ty (const u32 1)) (gt ty (const u32 18))))
+      (do (set code (call pb_err_schema))) (do))
+    (if (and (eq code (call pb_ok)) (or (lt label (const u32 1)) (gt label (const u32 3))))
+      (do (set code (call pb_err_schema))) (do))
+    (if (and (eq code (call pb_ok)) (and has_oneof (ge oneof_local oneof_count)))
+      (do (set code (call pb_err_schema))) (do))
+    (if (eq code (call pb_ok))
+      (do
+        (let oneof_plus (if has_oneof (add (add oneof_base oneof_local) (const u64 1)) (const u64 0)))
+        (let is_msg_like (or (eq ty (call pb_type_message)) (eq ty (call pb_type_group))))
+        (let has_pres (or (not proto3) (and (or has_oneof p3opt) (const bool true))))
+        (if is_msg_like (do (set has_pres (const bool true))) (do))
+        (let is_packed (and (and (eq label (const u32 3)) (call w_type_packable ty))
+                            (or (eq packed_opt (const u32 1))
+                                (and (eq packed_opt (const u32 0)) proto3))))
+        (let flags (bor (if proto3 (const u32 1) (const u32 0))
+                        (bor (if has_oneof (const u32 2) (const u32 0))
+                             (bor (if p3opt (const u32 4) (const u32 0))
+                                  (bor (if has_pres (const u32 16) (const u32 0))
+                                       (if is_packed (const u32 32) (const u32 0)))))))
+        (let base (vec.len_u32 fieldv))
+        (call vp fieldv (cast wrap u32 noff))
+        (call vp fieldv (cast wrap u32 nlen))
+        (call vp fieldv num32)
+        (call vp fieldv ty)
+        (call vp fieldv label)
+        (call vp fieldv (cast wrap u32 oneof_plus))
+        (call vp fieldv packed_opt)
+        (call vp fieldv (const u32 0))
+        (call vp fieldv (const u32 0))
+        (call vp fieldv (cast wrap u32 tn_off))
+        (call vp fieldv (cast wrap u32 tn_len))
+        (call vp fieldv (cast wrap u32 def_off))
+        (call vp fieldv (cast wrap u32 def_len))
+        (call vp fieldv (if p3opt (const u32 1) (const u32 0)))
+        (call vp fieldv flags)
+        (call vp fieldv (const u32 0))
+        (drop base))
+      (do))
+    (return code))
+
+  (fn fds_parse_message_desc
+    (params (src string) (off u64) (end u64) (parent_full string) (proto3 bool)
+            (msgv i64) (fieldv i64) (oneofv i64) (enumv i64) (evalv i64) (names i64))
+    (ret i64)
+    (effects alloc)
+    (let pos off)
+    (let code (const i64 0))
+    (let noff (const u64 0)) (let nlen (const u64 0)) (let has_name (const bool false))
+    (let map_entry (const bool false))
+    ;; Pass 1: name and MessageOptions.map_entry.
+    (while (and (eq code (call pb_ok)) (lt pos end)) (do
+      (let rf1 (call fds_raw_next src pos end))
+      (set code (get rf1 code))
+      (if (eq code (call pb_ok))
+        (do
+          (let fn (get rf1 number))
+          (if (and (eq fn (const u32 1)) (eq (get rf1 wire) (call pb_wire_len)))
+            (do (set noff (get rf1 off)) (set nlen (get rf1 len)) (set has_name (const bool true)))
+            (do))
+          (if (and (eq fn (const u32 7)) (eq (get rf1 wire) (call pb_wire_len)))
+            (do (set map_entry (call fds_msg_options_map_entry src (get rf1 off) (get rf1 next))))
+            (do))
+          (set pos (get rf1 next)))
+        (do))))
+    (if (and (eq code (call pb_ok)) (not has_name)) (do (set code (call pb_err_schema))) (do))
+    (if (ne code (call pb_ok)) (do (return code)) (do))
+    (let nm (str.slice src noff nlen))
+    (let full (if (gt (str.len parent_full) (const u64 0))
+                  (str.concat (str.concat parent_full ".") nm) nm))
+    (let foff (bytes.len names))
+    (let aok (bytes.append_str names full))
+    (drop aok)
+    (let mid (call udiv (vec.len_u32 msgv) (call s_msg_size)))
+    (call vp0n msgv (call s_msg_size))
+    ;; Pass 2: oneof_decl.
+    (let oneof_start (call udiv (vec.len_u32 oneofv) (call s_oneof_size)))
+    (set pos off)
+    (while (and (eq code (call pb_ok)) (lt pos end)) (do
+      (let rf2 (call fds_raw_next src pos end))
+      (set code (get rf2 code))
+      (if (eq code (call pb_ok))
+        (do
+          (if (and (eq (get rf2 number) (const u32 8)) (eq (get rf2 wire) (call pb_wire_len)))
+            (do
+              (let p2 (get rf2 off))
+              (let end2 (get rf2 next))
+              (let oo (const u64 0)) (let ol (const u64 0)) (let oh (const bool false))
+              (while (and (eq code (call pb_ok)) (lt p2 end2)) (do
+                (let r2 (call fds_raw_next src p2 end2))
+                (set code (get r2 code))
+                (if (eq code (call pb_ok))
+                  (do
+                    (if (and (eq (get r2 number) (const u32 1)) (eq (get r2 wire) (call pb_wire_len)))
+                      (do (set oo (get r2 off)) (set ol (get r2 len)) (set oh (const bool true)))
+                      (do))
+                    (set p2 (get r2 next)))
+                  (do))))
+              (if (and (eq code (call pb_ok)) (not oh)) (do (set code (call pb_err_schema))) (do))
+              (if (eq code (call pb_ok))
+                (do
+                  (call vp oneofv (cast wrap u32 oo))
+                  (call vp oneofv (cast wrap u32 ol))
+                  (call vp oneofv (const u32 0))
+                  (call vp oneofv (const u32 0)))
+                (do)))
+            (do))
+          (set pos (get rf2 next)))
+        (do))))
+    (let oneof_count (sub (call udiv (vec.len_u32 oneofv) (call s_oneof_size)) oneof_start))
+    ;; Pass 3: fields.
+    (let field_start (call udiv (vec.len_u32 fieldv) (call s_field_size)))
+    (set pos off)
+    (while (and (eq code (call pb_ok)) (lt pos end)) (do
+      (let rf3 (call fds_raw_next src pos end))
+      (set code (get rf3 code))
+      (if (eq code (call pb_ok))
+        (do
+          (if (and (eq (get rf3 number) (const u32 2)) (eq (get rf3 wire) (call pb_wire_len)))
+            (do
+              (set code (call fds_parse_field_desc src (get rf3 off) (get rf3 next)
+                                 oneof_start oneof_count proto3 fieldv)))
+            (do))
+          (set pos (get rf3 next)))
+        (do))))
+    (let field_count (sub (call udiv (vec.len_u32 fieldv) (call s_field_size)) field_start))
+    ;; Pass 4: nested enums.
+    (set pos off)
+    (while (and (eq code (call pb_ok)) (lt pos end)) (do
+      (let rf4 (call fds_raw_next src pos end))
+      (set code (get rf4 code))
+      (if (eq code (call pb_ok))
+        (do
+          (if (and (eq (get rf4 number) (const u32 4)) (eq (get rf4 wire) (call pb_wire_len)))
+            (do
+              (set code (call fds_parse_enum_desc src (get rf4 off) (get rf4 next)
+                                 full enumv evalv names)))
+            (do))
+          (set pos (get rf4 next)))
+        (do))))
+    ;; Pass 5: nested messages (recursive).
+    (set pos off)
+    (while (and (eq code (call pb_ok)) (lt pos end)) (do
+      (let rf5 (call fds_raw_next src pos end))
+      (set code (get rf5 code))
+      (if (eq code (call pb_ok))
+        (do
+          (if (and (eq (get rf5 number) (const u32 3)) (eq (get rf5 wire) (call pb_wire_len)))
+            (do
+              (set code (call fds_parse_message_desc src (get rf5 off) (get rf5 next)
+                                 full proto3 msgv fieldv oneofv enumv evalv names)))
+            (do))
+          (set pos (get rf5 next)))
+        (do))))
+    (if (eq code (call pb_ok))
+      (do
+        (let base (mul mid (call s_msg_size)))
+        (call vs msgv (add base (const u64 0)) (cast wrap u32 noff))
+        (call vs msgv (add base (const u64 1)) (cast wrap u32 nlen))
+        (call vs msgv (add base (const u64 2)) (cast wrap u32 foff))
+        (call vs msgv (add base (const u64 3)) (cast wrap u32 (str.len full)))
+        (call vs msgv (add base (const u64 4)) (cast wrap u32 field_start))
+        (call vs msgv (add base (const u64 5)) (cast wrap u32 field_count))
+        (call vs msgv (add base (const u64 6)) (cast wrap u32 oneof_start))
+        (call vs msgv (add base (const u64 7)) (cast wrap u32 oneof_count))
+        (call vs msgv (add base (const u64 8)) (if map_entry (const u32 1) (const u32 0)))
+        (call vs msgv (add base (const u64 9)) (if proto3 (const u32 1) (const u32 0))))
+      (do))
+    (return code))
+
+  (fn fds_load_file
+    (params (src string) (off u64) (end u64)
+            (msgv i64) (fieldv i64) (oneofv i64) (enumv i64) (evalv i64) (names i64))
+    (ret i64)
+    (effects alloc)
+    (let pos off)
+    (let code (const i64 0))
+    (let pkg_off (const u64 0)) (let pkg_len (const u64 0))
+    (let proto3 (const bool false))
+    ;; Pass 1: package and syntax.
+    (while (and (eq code (call pb_ok)) (lt pos end)) (do
+      (let rf1 (call fds_raw_next src pos end))
+      (set code (get rf1 code))
+      (if (eq code (call pb_ok))
+        (do
+          (let fn (get rf1 number))
+          (if (and (eq fn (const u32 2)) (eq (get rf1 wire) (call pb_wire_len)))
+            (do (set pkg_off (get rf1 off)) (set pkg_len (get rf1 len))) (do))
+          (if (and (eq fn (const u32 12)) (eq (get rf1 wire) (call pb_wire_len)))
+            (do (set proto3 (call s_streq (str.slice src (get rf1 off) (get rf1 len)) "proto3")))
+            (do))
+          (set pos (get rf1 next)))
+        (do))))
+    (let pkg (str.slice src pkg_off pkg_len))
+    ;; Pass 2: messages and enums.
+    (set pos off)
+    (while (and (eq code (call pb_ok)) (lt pos end)) (do
+      (let rf2 (call fds_raw_next src pos end))
+      (set code (get rf2 code))
+      (if (eq code (call pb_ok))
+        (do
+          (let fn2 (get rf2 number))
+          (if (and (eq fn2 (const u32 4)) (eq (get rf2 wire) (call pb_wire_len)))
+            (do
+              (set code (call fds_parse_message_desc src (get rf2 off) (get rf2 next) pkg proto3
+                                 msgv fieldv oneofv enumv evalv names)))
+            (do))
+          (if (and (eq code (call pb_ok)) (and (eq fn2 (const u32 5)) (eq (get rf2 wire) (call pb_wire_len))))
+            (do
+              (set code (call fds_parse_enum_desc src (get rf2 off) (get rf2 next) pkg enumv evalv names)))
+            (do))
+          (set pos (get rf2 next)))
+        (do))))
+    (return code))
+
+  (fn fds_field_type_name
+    (params (src string) (fidx u64) (fieldv i64))
+    (ret string)
+    (effects alloc)
+    (let base (mul fidx (call s_field_size)))
+    (let off (cast wrap u64 (call vg fieldv (add base (const u64 9)))))
+    (let len (cast wrap u64 (call vg fieldv (add base (const u64 10)))))
+    (if (eq len (const u64 0)) (do (return "")) (do))
+    (let tn (str.slice src off len))
+    (if (and (gt (str.len tn) (const u64 0)) (eq (str.byte_at tn (const u64 0)) (const u8 46)))
+      (do (return (str.slice tn (const u64 1) (sub (str.len tn) (const u64 1)))))
+      (do))
+    (return tn))
+
+  (fn fds_resolve_fields
+    (params (src string) (names_str string) (msgv i64) (fieldv i64) (enumv i64))
+    (ret i64)
+    (effects alloc)
+    (let fcount (call udiv (vec.len_u32 fieldv) (call s_field_size)))
+    (let mcount (call udiv (vec.len_u32 msgv) (call s_msg_size)))
+    (let ecount (call udiv (vec.len_u32 enumv) (call s_enum_size)))
+    (let fi (const u64 0))
+    (while (lt fi fcount) (do
+      (let fbase (mul fi (call s_field_size)))
+      (let ty (call vg fieldv (add fbase (const u64 3))))
+      (let tn (call fds_field_type_name src fi fieldv))
+      (if (gt (str.len tn) (const u64 0))
+        (do
+          (if (or (eq ty (call pb_type_message)) (eq ty (call pb_type_group)))
+            (do
+              (let mi (const u64 0))
+              (let found (const u64 0))
+              (while (lt mi mcount) (do
+                (let mb (mul mi (call s_msg_size)))
+                (let fo (cast wrap u64 (call vg msgv (add mb (const u64 2)))))
+                (let fl (cast wrap u64 (call vg msgv (add mb (const u64 3)))))
+                (if (and (eq found (const u64 0))
+                         (call s_streq (str.slice names_str fo fl) tn))
+                  (do (set found (add mi (const u64 1))))
+                  (do))
+                (set mi (add mi (const u64 1)))))
+              (call vs fieldv (add fbase (const u64 7)) (cast wrap u32 found)))
+            (do))
+          (if (eq ty (call pb_type_enum))
+            (do
+              (let ei (const u64 0))
+              (let efound (const u64 0))
+              (while (lt ei ecount) (do
+                (let eb (mul ei (call s_enum_size)))
+                (let efo (cast wrap u64 (call vg enumv (add eb (const u64 2)))))
+                (let efl (cast wrap u64 (call vg enumv (add eb (const u64 3)))))
+                (if (and (eq efound (const u64 0))
+                         (call s_streq (str.slice names_str efo efl) tn))
+                  (do (set efound (add ei (const u64 1))))
+                  (do))
+                (set ei (add ei (const u64 1)))))
+              (call vs fieldv (add fbase (const u64 8)) (cast wrap u32 efound)))
+            (do)))
+        (do))
+      ;; Compute map flag and has_presence flag.
+      (let label (call vg fieldv (add fbase (const u64 4))))
+      (let mplus (call vg fieldv (add fbase (const u64 7))))
+      (let is_map (const bool false))
+      (if (and (and (eq label (call pb_label_repeated)) (eq ty (call pb_type_message))) (gt mplus (const u32 0)))
+        (do
+          (let mbase (mul (cast wrap u64 (sub mplus (const u32 1))) (call s_msg_size)))
+          (if (ne (band (call vg msgv (add mbase (const u64 8))) (const u32 1)) (const u32 0))
+            (do (set is_map (const bool true)))
+            (do)))
+        (do))
+      (let flags (call vg fieldv (add fbase (const u64 14))))
+      (if is_map (do (set flags (bor flags (const u32 8)))) (do))
+      (call vs fieldv (add fbase (const u64 14)) flags)
+      (set fi (add fi (const u64 1)))))
+    (return (call pb_ok)))
+
+  (fn fds_validate_and_sort
+    (params (msgv i64) (fieldv i64))
+    (ret i64)
+    (effects alloc)
+    (let mcount (call udiv (vec.len_u32 msgv) (call s_msg_size)))
+    (let mi (const u64 0))
+    (while (lt mi mcount) (do
+      (let mb (mul mi (call s_msg_size)))
+      (let fstart (cast wrap u64 (call vg msgv (add mb (const u64 4)))))
+      (let fcount (cast wrap u64 (call vg msgv (add mb (const u64 5)))))
+      ;; Duplicate field numbers.
+      (let i (const u64 0))
+      (while (lt i fcount) (do
+        (let ni (call vg fieldv (add (mul (add fstart i) (call s_field_size)) (const u64 2))))
+        (let j (add i (const u64 1)))
+        (while (lt j fcount) (do
+          (let nj (call vg fieldv (add (mul (add fstart j) (call s_field_size)) (const u64 2))))
+          (if (eq ni nj) (do (return (call pb_err_field_number))) (do))
+          (set j (add j (const u64 1)))))
+        (set i (add i (const u64 1)))))
+      ;; Insertion sort by field number (u32, ascending), moving 16-slot records.
+      (let a (const u64 1))
+      (while (lt a fcount) (do
+        (let b a)
+        (let going (const bool true))
+        (while (and going (gt b (const u64 0))) (do
+          (let prev (add fstart (sub b (const u64 1))))
+          (let cur (add fstart b))
+          (let np (call vg fieldv (add (mul prev (call s_field_size)) (const u64 2))))
+          (let nc (call vg fieldv (add (mul cur (call s_field_size)) (const u64 2))))
+          (if (gt np nc)
+            (do
+              (let k (const u64 0))
+              (while (lt k (call s_field_size)) (do
+                (let ip (add (mul prev (call s_field_size)) k))
+                (let ic (add (mul cur (call s_field_size)) k))
+                (let tv (call vg fieldv ip))
+                (call vs fieldv ip (call vg fieldv ic))
+                (call vs fieldv ic tv)
+                (set k (add k (const u64 1)))))
+              (set b (sub b (const u64 1))))
+            (do (set going (const bool false))))))
+        (set a (add a (const u64 1)))))
+      (set mi (add mi (const u64 1)))))
+    (return (call pb_ok)))
+
+  (fn vappend_all
+    (params (dst i64) (src i64))
+    (ret unit)
+    (effects alloc)
+    (let n (vec.len_u32 src))
+    (let i (const u64 0))
+    (while (lt i n) (do
+      (call vp dst (call vg src i))
+      (set i (add i (const u64 1)))))
+    (return (const unit)))
+
+  (fn fds_build_schema
+    (params (src string) (src_pin i64) (names_str string) (names_pin i64)
+            (msgv i64) (fieldv i64) (oneofv i64) (enumv i64) (evalv i64))
+    (ret i64)
+    (effects alloc)
+    (let msg_n (vec.len_u32 msgv))
+    (let field_n (vec.len_u32 fieldv))
+    (let oneof_n (vec.len_u32 oneofv))
+    (let enum_n (vec.len_u32 enumv))
+    (let eval_n (vec.len_u32 evalv))
+    (let total (add (call s_hdr_size) (add msg_n (add field_n (add oneof_n (add enum_n eval_n))))))
+    (let s (vec.new_u32 total))
+    (call vp0n s (call s_hdr_size))
+    (let msg_off (call s_hdr_size))
+    (let field_off (add msg_off msg_n))
+    (let oneof_off (add field_off field_n))
+    (let enum_off (add oneof_off oneof_n))
+    (let eval_off (add enum_off enum_n))
+    (call vappend_all s msgv)
+    (call vappend_all s fieldv)
+    (call vappend_all s oneofv)
+    (call vappend_all s enumv)
+    (call vappend_all s evalv)
+    (call vs s (const u64 0) (cast wrap u32 (call udiv msg_n (call s_msg_size))))
+    (call vs s (const u64 1) (cast wrap u32 (call udiv field_n (call s_field_size))))
+    (call vs s (const u64 2) (cast wrap u32 (call udiv oneof_n (call s_oneof_size))))
+    (call vs s (const u64 3) (call lo32 (cast wrap u64 src_pin)))
+    (call vs s (const u64 4) (call hi32 (cast wrap u64 src_pin)))
+    (call vs s (const u64 5) (call lo32 (cast wrap u64 names_pin)))
+    (call vs s (const u64 6) (call hi32 (cast wrap u64 names_pin)))
+    (call vs s (const u64 7) (cast wrap u32 (call udiv enum_n (call s_enum_size))))
+    (call vs s (const u64 8) (cast wrap u32 (call udiv eval_n (call s_eval_size))))
+    (call vs s (const u64 9) (cast wrap u32 msg_off))
+    (call vs s (const u64 10) (cast wrap u32 field_off))
+    (call vs s (const u64 11) (cast wrap u32 oneof_off))
+    (call vs s (const u64 12) (cast wrap u32 enum_off))
+    (call vs s (const u64 13) (cast wrap u32 eval_off))
+    (call vs s (const u64 14) (if (gt (str.len src) (const u64 0)) (const u32 1) (const u32 0)))
+    (let dummy (str.len names_str))
+    (drop dummy)
+    (return s))
+
+  (fn pb_schema_load_checked
+    (doc "Load a google.protobuf.FileDescriptorSet (protoc --descriptor_set_out) into a schema handle.")
+    (params (desc string))
+    (ret pb_schema_result)
+    (effects alloc)
+    (let src desc)
+    (let msgv (vec.new_u32 (const u64 64)))
+    (let fieldv (vec.new_u32 (const u64 256)))
+    (let oneofv (vec.new_u32 (const u64 16)))
+    (let enumv (vec.new_u32 (const u64 16)))
+    (let evalv (vec.new_u32 (const u64 32)))
+    (let names (bytes.new (const u64 256)))
+    (let code (const i64 0))
+    (let pos (const u64 0))
+    (let end (str.len src))
+    (while (and (eq code (call pb_ok)) (lt pos end)) (do
+      (let rf (call fds_raw_next src pos end))
+      (set code (get rf code))
+      (if (eq code (call pb_ok))
+        (do
+          (if (and (eq (get rf number) (const u32 1)) (eq (get rf wire) (call pb_wire_len)))
+            (do
+              (set code (call fds_load_file src (get rf off) (get rf next)
+                                 msgv fieldv oneofv enumv evalv names)))
+            (do))
+          (set pos (get rf next)))
+        (do))))
+    (if (ne code (call pb_ok))
+      (do
+        (vec.free_u32 msgv) (vec.free_u32 fieldv) (vec.free_u32 oneofv)
+        (vec.free_u32 enumv) (vec.free_u32 evalv) (bytes.free names)
+        (return (make pb_schema_result (field code code) (field handle (const i64 0)))))
+      (do))
+    (let names_str (bytes.take_string names))
+    (bytes.free names)
+    (set code (call fds_resolve_fields src names_str msgv fieldv enumv))
+    (if (eq code (call pb_ok))
+      (do (set code (call fds_validate_and_sort msgv fieldv)))
+      (do))
+    (if (ne code (call pb_ok))
+      (do
+        (vec.free_u32 msgv) (vec.free_u32 fieldv) (vec.free_u32 oneofv)
+        (vec.free_u32 enumv) (vec.free_u32 evalv)
+        (return (make pb_schema_result (field code code) (field handle (const i64 0)))))
+      (do))
+    (let src_pin (str.pin src))
+    (let names_pin (str.pin names_str))
+    (let s (call fds_build_schema src src_pin names_str names_pin msgv fieldv oneofv enumv evalv))
+    (vec.free_u32 msgv) (vec.free_u32 fieldv) (vec.free_u32 oneofv)
+    (vec.free_u32 enumv) (vec.free_u32 evalv)
+    (return (make pb_schema_result (field code (call pb_ok)) (field handle s))))
+
+  (fn pb_schema_load
+    (doc "Load a FileDescriptorSet; returns 0 on error. See pb_schema_load_checked for the error code.")
+    (params (desc string))
+    (ret i64)
+    (effects alloc)
+    (let r (call pb_schema_load_checked desc))
+    (let h (get r handle))
+    (drop r)
+    (return h))
+
+  (fn pb_schema_free
+    (params (s i64))
+    (ret unit)
+    (effects alloc)
+    (if (eq s (const i64 0)) (do (return (const unit))) (do))
+    (let src_pin (cast wrap i64 (call join64 (call vg s (const u64 3)) (call vg s (const u64 4)))))
+    (let names_pin (cast wrap i64 (call join64 (call vg s (const u64 5)) (call vg s (const u64 6)))))
+    (str.unpin src_pin)
+    (str.unpin names_pin)
+    (vec.free_u32 s)
+    (return (const unit)))
+
+  (fn pb_schema_enum_value_count
+    (params (s i64) (eid u64))
+    (ret u64)
+    (effects alloc)
+    (return (cast wrap u64 (call s_enum_slot s eid (const u64 5)))))
+
+  (fn pb_schema_enum_value_number
+    (params (s i64) (eid u64) (idx u64))
+    (ret i64)
+    (effects alloc)
+    (let start (cast wrap u64 (call s_enum_slot s eid (const u64 4))))
+    (let base (call pb_schema_eval_table s))
+    (let bits (call vg s (add base (add (mul (add start idx) (call s_eval_size)) (const u64 2)))))
+    (let lo (band (cast wrap u64 bits) (const u64 4294967295)))
+    (if (ne (band lo (const u64 2147483648)) (const u64 0))
+      (do (return (cast wrap i64 (bor lo (const u64 18446744069414584320)))))
+      (do))
+    (return (cast wrap i64 lo)))
+
+  (fn pb_schema_enum_has_value
+    (params (s i64) (eid u64) (num i64))
+    (ret bool)
+    (effects alloc)
+    (if (eq eid (const u64 18446744073709551615)) (do (return (const bool true))) (do))
+    (let cnt (call pb_schema_enum_value_count s eid))
+    (let i (const u64 0))
+    (while (lt i cnt) (do
+      (if (eq (call pb_schema_enum_value_number s eid i) num)
+        (do (return (const bool true)))
+        (do))
+      (set i (add i (const u64 1)))))
+    (return (const bool false)))
+)

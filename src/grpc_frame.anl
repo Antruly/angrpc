@@ -1,0 +1,498 @@
+(anl 1
+  (module angrpc.grpc_frame)
+
+  (import "model.anl"
+    (only grpc_err_ok grpc_err_flag grpc_err_frame_size grpc_err_encoding
+          grpc_err_compress_flag grpc_err_decompress grpc_err_decompressed_size
+          grpc_err_truncated grpc_err_message_size grpc_err_state
+          grpc_err_arg grpc_default_max_message grpc_default_max_frame
+          lo32 hi32 join64))
+  (import "wire.anl" (only w_read_u32_be w_put_u32_be))
+  (import "zlib.anl"
+    (only gzip_compress_or gzip_decompress_or compress_or decompress_or))
+
+  ;; ------------------------------------------------------------------
+  ;; Incremental frame parser handle (std.vec of u32)
+  ;;
+  ;; Header (24 u32):
+  ;;   0..1  max_frame_len (u64, lo/hi)   2..3  max_message_size (u64)
+  ;;   4     encoding (0 identity, 1 gzip, 2 deflate)
+  ;;   5     strict encoding/flag match (1 default)
+  ;;   6     state (0 expect header, 1 payload)
+  ;;   7     header_have (0..5)
+  ;;   8     compressed flag
+  ;;   9     declared message length
+  ;;  10     payload_have
+  ;;  11..12 payload accumulation bytes handle (i64)
+  ;;  13     event_count
+  ;;  14     failed error code (0 = active)
+  ;;  15     message sequence
+  ;;  16..20 header bytes[5]
+  ;;  21..23 reserved
+  ;;
+  ;; Event record (10 u32), starting at index 24:
+  ;;   0 type (1 msg_start, 2 msg_complete, 3 error)
+  ;;   1 seq  2 code  3 compressed  4 declared_len
+  ;;   5..6 payload pin (i64)  7 payload off  8 payload len
+  ;;   9 flags (bit0 owns pin)
+  ;; ------------------------------------------------------------------
+
+  (fn gf_hdr (params) (ret u64) (effects) (return (const u64 24)))
+  (fn gf_ev_size (params) (ret u64) (effects) (return (const u64 10)))
+
+  (fn gf_get (params (h i64) (i u64)) (ret u32) (effects alloc)
+    (return (vec.get_u32 h i (const u32 0))))
+  (fn gf_set (params (h i64) (i u64) (x u32)) (ret unit) (effects alloc)
+    (let ok (vec.set_u32 h i x))
+    (drop ok)
+    (return (const unit)))
+  (fn gf_push (params (h i64) (x u32)) (ret unit) (effects alloc)
+    (let ok (vec.push_u32 h x))
+    (drop ok)
+    (return (const unit)))
+  (fn gf_set_handle (params (h i64) (slot u64) (v i64)) (ret unit) (effects alloc)
+    (call gf_set h slot (call lo32 (cast wrap u64 v)))
+    (call gf_set h (add slot (const u64 1)) (call hi32 (cast wrap u64 v)))
+    (return (const unit)))
+  (fn gf_get_handle (params (h i64) (slot u64)) (ret i64) (effects alloc)
+    (return (cast wrap i64 (call join64 (call gf_get h slot) (call gf_get h (add slot (const u64 1)))))))
+
+  (fn grpc_event_count
+    (params (h i64))
+    (ret u64)
+    (effects alloc)
+    (return (cast wrap u64 (call gf_get h (const u64 13)))))
+
+  (fn gf_event_slot
+    (params (h i64) (idx u64) (slot u64))
+    (ret u64)
+    (effects alloc)
+    (return (add (const u64 24) (add (mul idx (call gf_ev_size)) slot))))
+
+  (fn gf_event_get
+    (params (h i64) (idx u64) (slot u64))
+    (ret u32)
+    (effects alloc)
+    (return (call gf_get h (call gf_event_slot h idx slot))))
+
+  (fn grpc_events_clear
+    (doc "Drop queued events and release their payload pins.")
+    (params (h i64))
+    (ret unit)
+    (effects alloc)
+    (let cnt (call grpc_event_count h))
+    (let i (const u64 0))
+    (while (lt i cnt) (do
+      (let lo (call gf_event_get h i (const u64 5)))
+      (let hi (call gf_event_get h i (const u64 6)))
+      (let pin (cast wrap i64 (call join64 lo hi)))
+      (if (ne pin (const i64 0))
+        (do (str.unpin pin))
+        (do))
+      (set i (add i (const u64 1)))))
+    (let ok (vec.set_len_u32 h (call gf_hdr)))
+    (drop ok)
+    (call gf_set h (const u64 13) (const u32 0))
+    (return (const unit)))
+
+  (fn gf_push_event
+    (params (h i64) (etype u32) (seq u32) (code i64) (comp u32) (decl u32)
+            (pin i64) (off u64) (len u64) (flags u32))
+    (ret unit)
+    (effects alloc)
+    (let cnt (call grpc_event_count h))
+    (call gf_push h etype)
+    (call gf_push h seq)
+    (call gf_push h (cast wrap u32 code))
+    (call gf_push h comp)
+    (call gf_push h decl)
+    (let pv (cast wrap u64 pin))
+    (call gf_push h (call lo32 pv))
+    (call gf_push h (call hi32 pv))
+    (call gf_push h (cast wrap u32 off))
+    (call gf_push h (cast wrap u32 len))
+    (call gf_push h flags)
+    (call gf_set h (const u64 13) (cast wrap u32 (add cnt (const u64 1))))
+    (return (const unit)))
+
+  (fn grpc_frames_new_ex
+    (doc "Create incremental parser: max_frame_len, encoding 0/1/2, max_message_size, strict.")
+    (params (max_frame u64) (encoding u32) (max_msg u64) (strict bool))
+    (ret i64)
+    (effects alloc)
+    (if (gt encoding (const u32 2)) (do (return (const i64 0))) (do))
+    (let h (vec.new_u32 (const u64 96)))
+    (call gf_push h (call lo32 max_frame))
+    (call gf_push h (call hi32 max_frame))
+    (call gf_push h (call lo32 max_msg))
+    (call gf_push h (call hi32 max_msg))
+    (call gf_push h encoding)
+    (call gf_push h (if strict (const u32 1) (const u32 0)))
+    (let i (const u64 0))
+    (while (lt i (const u64 16)) (do
+      (call gf_push h (const u32 0))
+      (set i (add i (const u64 1)))))
+    (return h))
+
+  (fn grpc_frames_new
+    (doc "Create strict incremental parser (compressed flag must match grpc-encoding).")
+    (params (max_frame u64) (encoding u32) (max_msg u64))
+    (ret i64)
+    (effects alloc)
+    (return (call grpc_frames_new_ex max_frame encoding max_msg (const bool true))))
+
+  (fn gf_fail
+    (params (h i64) (code i64))
+    (ret unit)
+    (effects alloc)
+    (if (ne (call gf_get h (const u64 14)) (const u32 0))
+      (do (return (const unit)))
+      (do))
+    (let seq (call gf_get h (const u64 15)))
+    (let comp (call gf_get h (const u64 8)))
+    (let decl (call gf_get h (const u64 9)))
+    (let bufh (call gf_get_handle h (const u64 11)))
+    (if (ne bufh (const i64 0))
+      (do (bytes.free bufh) (call gf_set_handle h (const u64 11) (const i64 0)))
+      (do))
+    (call gf_set h (const u64 14) (cast wrap u32 code))
+    (call gf_push_event h (const u32 3) seq code comp decl (const i64 0) (const u64 0) (const u64 0) (const u32 0))
+    (return (const unit)))
+
+  (fn gf_sentinel
+    (params)
+    (ret string)
+    (effects)
+    (return "\\u{0001}\\u{0002}angrpc-zlib-fallback\\u{0003}"))
+
+  (fn gf_streq
+    (params (a string) (b string))
+    (ret bool)
+    (effects)
+    (let n (str.len a))
+    (if (ne n (str.len b)) (do (return (const bool false))) (do))
+    (let i (const u64 0))
+    (while (lt i n) (do
+      (if (ne (str.byte_at a i) (str.byte_at b i))
+        (do (return (const bool false)))
+        (do))
+      (set i (add i (const u64 1)))))
+    (return (const bool true)))
+
+  (fn gf_complete
+    (params (h i64) (payload string) (comp u32) (decl u32))
+    (ret unit)
+    (effects alloc)
+    (let seq (call gf_get h (const u64 15)))
+    (let max_msg (call join64 (call gf_get h (const u64 2)) (call gf_get h (const u64 3))))
+    (if (ne comp (const u32 0))
+      (do
+        (let enc (call gf_get h (const u64 4)))
+        (let sent (call gf_sentinel))
+        (let out "")
+        (if (eq enc (const u32 1))
+          (do (set out (call gzip_decompress_or payload max_msg sent)))
+          (do
+            (if (eq enc (const u32 2))
+              (do (set out (call decompress_or payload max_msg sent)))
+              (do (set out sent)))))
+        (if (call gf_streq out sent)
+          (do
+            ;; Distinguish a valid stream that exceeded max_out from corrupt data
+            ;; by retrying with a bounded larger output cap.
+            (let cap (if (gt max_msg (const u64 9223372036854700000))
+                         (const u64 18446744073709551615)
+                         (add (add max_msg max_msg) (const u64 65536))))
+            (if (eq enc (const u32 1))
+              (do (set out (call gzip_decompress_or payload cap sent)))
+              (do (set out (call decompress_or payload cap sent))))
+            (if (call gf_streq out sent)
+              (do (call gf_fail h (call grpc_err_decompress)) (return (const unit)))
+              (do))
+            (if (le (str.len out) max_msg)
+              (do (call gf_fail h (call grpc_err_decompress)) (return (const unit)))
+              (do (call gf_fail h (call grpc_err_decompressed_size)) (return (const unit)))))
+          (do))
+        (if (gt (str.len out) max_msg)
+          (do (call gf_fail h (call grpc_err_decompressed_size)) (return (const unit)))
+          (do))
+        (let pin (str.pin out))
+        (call gf_push_event h (const u32 2) seq (const i64 0) comp decl
+              pin (const u64 0) (str.len out) (const u32 1))
+        (call gf_set h (const u64 15) (add seq (const u32 1)))
+        (call gf_set h (const u64 6) (const u32 0))
+        (call gf_set h (const u64 7) (const u32 0))
+        (call gf_set h (const u64 10) (const u32 0))
+        (call gf_set h (const u64 8) (const u32 0))
+        (call gf_set h (const u64 9) (const u32 0))
+        (return (const unit)))
+      (do))
+    (let pin2 (str.pin payload))
+    (call gf_push_event h (const u32 2) seq (const i64 0) comp decl
+          pin2 (const u64 0) (str.len payload) (const u32 1))
+    (call gf_set h (const u64 15) (add seq (const u32 1)))
+    (call gf_set h (const u64 6) (const u32 0))
+    (call gf_set h (const u64 7) (const u32 0))
+    (call gf_set h (const u64 10) (const u32 0))
+    (call gf_set h (const u64 8) (const u32 0))
+    (call gf_set h (const u64 9) (const u32 0))
+    (return (const unit)))
+
+  (fn grpc_message_frames
+    (doc "Feed buf[off:off+len] incrementally. Clears old events; returns 0 or a grpc_err_* code.")
+    (params (h i64) (buf string) (off u64) (len u64))
+    (ret i64)
+    (effects alloc)
+    (if (eq h (const i64 0)) (do (return (call grpc_err_arg))) (do))
+    (call grpc_events_clear h)
+    (let failed (call gf_get h (const u64 14)))
+    (if (ne failed (const u32 0))
+      (do (return (cast wrap i64 failed)))
+      (do))
+    (let n (str.len buf))
+    (if (or (gt off n) (gt len (sub n off)))
+      (do (return (call grpc_err_state)))
+      (do))
+    (let pos off)
+    (let end (add off len))
+    (while (and (eq (call gf_get h (const u64 14)) (const u32 0)) (lt pos end)) (do
+      (let state (call gf_get h (const u64 6)))
+      (if (eq state (const u32 0))
+        (do
+          (let hh (call gf_get h (const u64 7)))
+          (let need (sub (const u64 5) (cast wrap u64 hh)))
+          (let avail (sub end pos))
+          (let take (if (lt avail need) avail need))
+          (let j (const u64 0))
+          (while (lt j take) (do
+            (let bv (cast wrap u32 (str.byte_at buf (add pos j))))
+            (call gf_set h (add (const u64 16) (add (cast wrap u64 hh) j)) bv)
+            (set j (add j (const u64 1)))))
+          (set pos (add pos take))
+          (let nhh (add (cast wrap u64 hh) take))
+          (call gf_set h (const u64 7) (cast wrap u32 nhh))
+          (set hh (cast wrap u32 nhh))
+          (if (eq hh (const u32 5))
+            (do
+              (let flag (call gf_get h (const u64 16)))
+              (if (gt flag (const u32 1))
+                (do (call gf_fail h (call grpc_err_flag)))
+                (do))
+              (let enc (call gf_get h (const u64 4)))
+              (let strict (ne (call gf_get h (const u64 5)) (const u32 0)))
+              (if (eq (call gf_get h (const u64 14)) (const u32 0))
+                (do
+                  (if (gt enc (const u32 2))
+                    (do (call gf_fail h (call grpc_err_encoding)))
+                    (do))
+                  (if (and (eq flag (const u32 1)) (eq enc (const u32 0)))
+                    (do (call gf_fail h (call grpc_err_compress_flag)))
+                    (do))
+                  (if (and strict (and (eq flag (const u32 0)) (ne enc (const u32 0))))
+                    (do (call gf_fail h (call grpc_err_compress_flag)))
+                    (do)))
+                (do))
+              (if (eq (call gf_get h (const u64 14)) (const u32 0))
+                (do
+                  (let b0 (call gf_get h (const u64 17)))
+                  (let b1 (call gf_get h (const u64 18)))
+                  (let b2 (call gf_get h (const u64 19)))
+                  (let b3 (call gf_get h (const u64 20)))
+                  (let dlen (bor (shl b0 (const u32 24))
+                                 (bor (shl b1 (const u32 16)) (bor (shl b2 (const u32 8)) b3))))
+                  (let maxf (call join64 (call gf_get h (const u64 0)) (call gf_get h (const u64 1))))
+                  (let maxm (call join64 (call gf_get h (const u64 2)) (call gf_get h (const u64 3))))
+                  (if (gt (cast wrap u64 dlen) maxf)
+                    (do (call gf_fail h (call grpc_err_frame_size)))
+                    (do))
+                  (if (and (eq flag (const u32 0)) (gt (cast wrap u64 dlen) maxm))
+                    (do (call gf_fail h (call grpc_err_message_size)))
+                    (do))
+                  (if (eq (call gf_get h (const u64 14)) (const u32 0))
+                    (do
+                      (let seq (call gf_get h (const u64 15)))
+                      (call gf_set h (const u64 8) flag)
+                      (call gf_set h (const u64 9) dlen)
+                      (call gf_set h (const u64 10) (const u32 0))
+                      (call gf_push_event h (const u32 1) seq (const i64 0) flag dlen
+                            (const i64 0) (const u64 0) (const u64 0) (const u32 0))
+                      (call gf_set h (const u64 6) (const u32 1))
+                      (if (eq dlen (const u32 0))
+                        (do
+                          (if (eq flag (const u32 0))
+                            (do (call gf_complete h "" flag dlen))
+                            (do (call gf_fail h (call grpc_err_decompress)))))
+                        (do)))
+                    (do)))
+                (do)))
+            (do)))
+        (do
+          ;; state == 1: payload
+          (let comp (call gf_get h (const u64 8)))
+          (let dlen2 (call gf_get h (const u64 9)))
+          (let ph (call gf_get h (const u64 10)))
+          (let remaining (sub (cast wrap u64 dlen2) (cast wrap u64 ph)))
+          (let avail2 (sub end pos))
+          (let take2 (if (lt avail2 remaining) avail2 remaining))
+          (if (and (eq ph (const u32 0)) (eq take2 remaining))
+            (do
+              (let pl (str.slice buf pos take2))
+              (set pos (add pos take2))
+              (call gf_complete h pl comp dlen2))
+            (do
+              (let bh (call gf_get_handle h (const u64 11)))
+              (if (eq bh (const i64 0))
+                (do
+                  (set bh (bytes.new (if (gt remaining (const u64 256)) remaining (const u64 256))))
+                  (call gf_set_handle h (const u64 11) bh))
+                (do))
+              (let aok (bytes.append_range bh buf pos (add pos take2)))
+              (drop aok)
+              (set pos (add pos take2))
+              (let nph (add (cast wrap u64 ph) take2))
+              (call gf_set h (const u64 10) (cast wrap u32 nph))
+              (if (eq nph (cast wrap u64 dlen2))
+                (do
+                  (let done_str (bytes.take_string bh))
+                  (bytes.free bh)
+                  (call gf_set_handle h (const u64 11) (const i64 0))
+                  (call gf_set h (const u64 10) (const u32 0))
+                  (call gf_complete h done_str comp dlen2))
+                (do (set pos end)))))))
+      ))
+    (return (cast wrap i64 (call gf_get h (const u64 14)))))
+
+  (fn grpc_frames_end
+    (doc "Signal end of the DATA stream; flags a truncated header/message.")
+    (params (h i64))
+    (ret i64)
+    (effects alloc)
+    (if (eq h (const i64 0)) (do (return (call grpc_err_arg))) (do))
+    (let failed (call gf_get h (const u64 14)))
+    (if (ne failed (const u32 0)) (do (return (cast wrap i64 failed))) (do))
+    (let state (call gf_get h (const u64 6)))
+    (let hh (call gf_get h (const u64 7)))
+    (if (or (eq state (const u32 1)) (ne hh (const u32 0)))
+      (do (call gf_fail h (call grpc_err_truncated)) (return (cast wrap i64 (call gf_get h (const u64 14)))))
+      (do))
+    (return (call grpc_err_ok)))
+
+  (fn grpc_frames_reset
+    (params (h i64))
+    (ret unit)
+    (effects alloc)
+    (if (eq h (const i64 0)) (do (return (const unit))) (do))
+    (call grpc_events_clear h)
+    (let bh (call gf_get_handle h (const u64 11)))
+    (if (ne bh (const i64 0)) (do (bytes.free bh)) (do))
+    (call gf_set_handle h (const u64 11) (const i64 0))
+    (call gf_set h (const u64 6) (const u32 0))
+    (call gf_set h (const u64 7) (const u32 0))
+    (call gf_set h (const u64 8) (const u32 0))
+    (call gf_set h (const u64 9) (const u32 0))
+    (call gf_set h (const u64 10) (const u32 0))
+    (call gf_set h (const u64 14) (const u32 0))
+    (call gf_set h (const u64 15) (const u32 0))
+    (return (const unit)))
+
+  (fn grpc_frames_set_encoding
+    (params (h i64) (encoding u32))
+    (ret bool)
+    (effects alloc)
+    (if (gt encoding (const u32 2)) (do (return (const bool false))) (do))
+    (call gf_set h (const u64 4) encoding)
+    (return (const bool true)))
+
+  (fn grpc_frames_free
+    (params (h i64))
+    (ret unit)
+    (effects alloc)
+    (if (eq h (const i64 0)) (do (return (const unit))) (do))
+    (call grpc_frames_reset h)
+    (vec.free_u32 h)
+    (return (const unit)))
+
+  ;; Event accessors
+
+  (fn grpc_event_type (params (h i64) (i u64)) (ret u32) (effects alloc)
+    (return (call gf_event_get h i (const u64 0))))
+  (fn grpc_event_seq (params (h i64) (i u64)) (ret u32) (effects alloc)
+    (return (call gf_event_get h i (const u64 1))))
+  (fn grpc_event_code (params (h i64) (i u64)) (ret i64) (effects alloc)
+    (return (cast wrap i64 (call gf_event_get h i (const u64 2)))))
+  (fn grpc_event_compressed (params (h i64) (i u64)) (ret bool) (effects alloc)
+    (return (ne (call gf_event_get h i (const u64 3)) (const u32 0))))
+  (fn grpc_event_declared_len (params (h i64) (i u64)) (ret u64) (effects alloc)
+    (return (cast wrap u64 (call gf_event_get h i (const u64 4)))))
+  (fn grpc_event_off (params (h i64) (i u64)) (ret u64) (effects alloc)
+    (return (cast wrap u64 (call gf_event_get h i (const u64 7)))))
+  (fn grpc_event_len (params (h i64) (i u64)) (ret u64) (effects alloc)
+    (return (cast wrap u64 (call gf_event_get h i (const u64 8)))))
+
+  (fn grpc_event_msg
+    (params (h i64) (i u64))
+    (ret string)
+    (effects alloc)
+    (let pin (cast wrap i64 (call join64 (call gf_event_get h i (const u64 5))
+                                         (call gf_event_get h i (const u64 6)))))
+    (if (eq pin (const i64 0)) (do (return "")) (do))
+    (let off (cast wrap u64 (call gf_event_get h i (const u64 7))))
+    (let len (cast wrap u64 (call gf_event_get h i (const u64 8))))
+    (return (str.slice (str.pinned pin) off len)))
+
+  ;; Low-level flag/encoding payload codec
+
+  (fn grpc_frame_build
+    (params (flag u32) (payload string))
+    (ret string)
+    (effects alloc)
+    (let plen (str.len payload))
+    (if (gt plen (const u64 4294967295)) (do (return "")) (do))
+    (let hb (bytes.new (add plen (const u64 5))))
+    (let a0 (bytes.append_u8 hb flag))
+    (call w_put_u32_be hb (cast wrap u32 plen))
+    (let a1 (bytes.append_str hb payload))
+    (drop a0) (drop a1)
+    (let out (bytes.take_string hb))
+    (bytes.free hb)
+    (return out))
+
+  (fn grpc_frame_encode
+    (doc "Encode an uncompressed length-prefixed gRPC message (flag=0).")
+    (params (msg string))
+    (ret string)
+    (effects alloc)
+    (return (call grpc_frame_build (const u32 0) msg)))
+
+  (fn grpc_frame_encode_compressed
+    (doc "Encode a message with gzip (1) or deflate/zlib (2); encoding 0 is identity.")
+    (params (msg string) (encoding u32))
+    (ret string)
+    (effects alloc)
+    (if (eq encoding (const u32 0))
+      (do (return (call grpc_frame_build (const u32 0) msg)))
+      (do))
+    (let sent (call gf_sentinel))
+    (let comp "")
+    (if (eq encoding (const u32 1))
+      (do (set comp (call gzip_compress_or msg (const i64 -1) sent)))
+      (do
+        (if (eq encoding (const u32 2))
+          (do (set comp (call compress_or msg (const i64 -1) sent)))
+          (do (return "")))))
+    (if (call gf_streq comp sent) (do (return "")) (do))
+    (return (call grpc_frame_build (const u32 1) comp)))
+
+  (fn grpc_frame_encode_to_buffer
+    (doc "Write an uncompressed frame into a reusable bytes buffer (truncated first); returns frame length.")
+    (params (hb i64) (msg string))
+    (ret u64)
+    (effects alloc)
+    (let tok (bytes.truncate hb (const u64 0)))
+    (drop tok)
+    (let a0 (bytes.append_u8 hb (const u32 0)))
+    (call w_put_u32_be hb (cast wrap u32 (str.len msg)))
+    (let a1 (bytes.append_str hb msg))
+    (drop a0) (drop a1)
+    (return (bytes.len hb)))
+)

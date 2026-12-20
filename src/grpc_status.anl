@@ -1,0 +1,555 @@
+(anl 1
+  (module angrpc.grpc_status)
+
+  (import "model.anl"
+    (only grpc_code_ok grpc_code_unknown grpc_code_internal grpc_code_unavailable
+          grpc_code_unauthenticated grpc_code_permission_denied
+          grpc_code_unimplemented
+          grpc_err_ok grpc_err_meta_duplicate grpc_err_meta_base64
+          grpc_err_meta_value grpc_err_status_details grpc_err_timeout
+          pb_ok pb_uint_result))
+  (import "wire.anl"
+    (only w_varint_get w_read_u32_le w_read_u64_le))
+  (import "grpc_meta.anl"
+    (only grpc_meta_next grpc_meta_name_is_bin grpc_meta_bin_valid
+          grpc_meta_bin_decode))
+  (import "utf8.anl" (only valid))
+
+  ;; Keep imports explicit without the placeholder token above.
+  (fn gs_ok (params) (ret i64) (effects) (return (const i64 0)))
+  (fn gs_bad (params) (ret i64) (effects) (return (const i64 1)))
+
+  (type struct grpc_status_result
+    (field code i64)
+    (field raw_code i64)
+    (field has_status bool)
+    (field err i64)
+    (field message string)
+    (field has_message bool)
+    (field details string)
+    (field has_details bool)
+    (field details_ok bool)
+    (field details_code i64)
+    (field has_details_code bool)
+    (field details_message string)
+    (field has_details_message bool)
+    (field details_consistent bool))
+
+  (type struct grpc_details_info
+    (field ok bool)
+    (field has_code bool)
+    (field code i64)
+    (field message string)
+    (field has_message bool))
+
+  (type struct grpc_timeout_result
+    (field ok bool)
+    (field ns u64)
+    (field err i64)
+    (field digits u64))
+
+  (fn gs_streq
+    (params (a string) (b string))
+    (ret bool)
+    (effects)
+    (let n (str.len a))
+    (if (ne n (str.len b)) (do (return (const bool false))) (do))
+    (let i (const u64 0))
+    (while (lt i n) (do
+      (if (ne (str.byte_at a i) (str.byte_at b i))
+        (do (return (const bool false)))
+        (do))
+      (set i (add i (const u64 1)))))
+    (return (const bool true)))
+
+  (fn gs_hex_val
+    (params (c u8))
+    (ret i64)
+    (effects)
+    (let x (cast wrap u64 c))
+    (if (and (ge x (const u64 48)) (le x (const u64 57)))
+      (do (return (cast wrap i64 (sub x (const u64 48))))) (do))
+    (if (and (ge x (const u64 65)) (le x (const u64 70)))
+      (do (return (cast wrap i64 (add (sub x (const u64 65)) (const u64 10))))) (do))
+    (if (and (ge x (const u64 97)) (le x (const u64 102)))
+      (do (return (cast wrap i64 (add (sub x (const u64 97)) (const u64 10))))) (do))
+    (return (const i64 -1)))
+
+  (fn grpc_status_known
+    (params (code i64))
+    (ret bool)
+    (effects)
+    (return (and (ge code (const i64 0)) (le code (const i64 16)))))
+
+  ;; ------------------------------------------------------------------
+  ;; grpc-message percent-encoding
+  ;; ------------------------------------------------------------------
+
+  (fn grpc_message_escape
+    (doc "Percent-encode a status message per the gRPC HTTP/2 grammar.")
+    (params (msg string))
+    (ret string)
+    (effects alloc)
+    (let n (str.len msg))
+    (let hb (bytes.new (add n (const u64 8))))
+    (let dig "0123456789ABCDEF")
+    (let i (const u64 0))
+    (while (lt i n) (do
+      (let b (cast wrap u64 (str.byte_at msg i)))
+      (if (or (and (ge b (const u64 32)) (le b (const u64 36)))
+              (and (ge b (const u64 38)) (le b (const u64 126))))
+        (do
+          (let aok (bytes.append_u8 hb (cast wrap u32 b)))
+          (drop aok))
+        (do
+          (let p (bytes.append_u8 hb (const u32 37)))
+          (let hi (bytes.append_u8 hb (cast wrap u32 (str.byte_at dig (shr b (const u64 4))))))
+          (let lo (bytes.append_u8 hb (cast wrap u32 (str.byte_at dig (band b (const u64 15))))))
+          (drop p) (drop hi) (drop lo)))
+      (set i (add i (const u64 1)))))
+    (let out (bytes.take_string hb))
+    (bytes.free hb)
+    (return out))
+
+  (fn grpc_message_unescape
+    (doc "Permissive percent-decoding: invalid escapes are kept literally, never an error.")
+    (params (msg string))
+    (ret string)
+    (effects alloc)
+    (let n (str.len msg))
+    (let hb (bytes.new (add n (const u64 4))))
+    (let i (const u64 0))
+    (while (lt i n) (do
+      (let c (str.byte_at msg i))
+      (if (and (eq c (const u8 37)) (le (add i (const u64 2)) (sub n (const u64 1))))
+        (do
+          (let hi (call gs_hex_val (str.byte_at msg (add i (const u64 1)))))
+          (let lo (call gs_hex_val (str.byte_at msg (add i (const u64 2)))))
+          (if (and (ge hi (const i64 0)) (ge lo (const i64 0)))
+            (do
+              (let b (bor (shl (cast wrap u32 hi) (const u32 4)) (cast wrap u32 lo)))
+              (let aok (bytes.append_u8 hb b))
+              (drop aok)
+              (set i (add i (const u64 3))))
+            (do
+              (let bok (bytes.append_u8 hb (const u32 37)))
+              (drop bok)
+              (set i (add i (const u64 1))))))
+        (do
+          (let dok (bytes.append_u8 hb (cast wrap u32 c)))
+          (drop dok)
+          (set i (add i (const u64 1)))))))
+    (let out (bytes.take_string hb))
+    (bytes.free hb)
+    (return out))
+
+  ;; ------------------------------------------------------------------
+  ;; grpc-timeout
+  ;; ------------------------------------------------------------------
+
+  (fn grpc_timeout_parse
+    (doc "Parse a grpc-timeout header value (1..8 digits + H/M/S/m/u/n).")
+    (params (s string))
+    (ret grpc_timeout_result)
+    (effects)
+    (let n (str.len s))
+    (if (or (lt n (const u64 2)) (gt n (const u64 9)))
+      (do
+        (return (make grpc_timeout_result (field ok (const bool false))
+                  (field ns (const u64 0)) (field err (call grpc_err_timeout))
+                  (field digits (const u64 0)))))
+      (do))
+    (let unit (str.byte_at s (sub n (const u64 1))))
+    (let unit_ns (const u64 0))
+    (if (eq unit (const u8 72)) (do (set unit_ns (const u64 3600000000000))) (do))
+    (if (eq unit (const u8 77)) (do (set unit_ns (const u64 60000000000))) (do))
+    (if (eq unit (const u8 83)) (do (set unit_ns (const u64 1000000000))) (do))
+    (if (eq unit (const u8 109)) (do (set unit_ns (const u64 1000000))) (do))
+    (if (eq unit (const u8 117)) (do (set unit_ns (const u64 1000))) (do))
+    (if (eq unit (const u8 110)) (do (set unit_ns (const u64 1))) (do))
+    (if (eq unit_ns (const u64 0))
+      (do
+        (return (make grpc_timeout_result (field ok (const bool false))
+                  (field ns (const u64 0)) (field err (call grpc_err_timeout))
+                  (field digits (const u64 0)))))
+      (do))
+    (let nd (sub n (const u64 1)))
+    (let i (const u64 0))
+    (let val (const u64 0))
+    (let bad (const bool false))
+    (while (and (not bad) (lt i nd)) (do
+      (let c (cast wrap u64 (str.byte_at s i)))
+      (if (or (lt c (const u64 48)) (gt c (const u64 57)))
+        (do (set bad (const bool true)))
+        (do (set val (add (mul val (const u64 10)) (sub c (const u64 48))))))
+      (set i (add i (const u64 1)))))
+    (if bad
+      (do
+        (return (make grpc_timeout_result (field ok (const bool false))
+                  (field ns (const u64 0)) (field err (call grpc_err_timeout))
+                  (field digits nd))))
+      (do))
+    (let maxv (const u64 18446744073709551615))
+    (let q (match (div maxv unit_ns) (ok v) v (err) (const u64 0)))
+    (if (gt val q)
+      (do
+        (return (make grpc_timeout_result (field ok (const bool false))
+                  (field ns (const u64 0)) (field err (call grpc_err_timeout))
+                  (field digits nd))))
+      (do))
+    (return (make grpc_timeout_result (field ok (const bool true))
+              (field ns (mul val unit_ns)) (field err (call grpc_err_ok))
+              (field digits nd))))
+
+  (fn grpc_timeout_validate
+    (params (s string))
+    (ret bool)
+    (effects)
+    (let r (call grpc_timeout_parse s))
+    (return (get r ok)))
+
+  (fn grpc_timeout_format
+    (doc "Format nanoseconds as a canonical grpc-timeout using the largest fitting unit.")
+    (params (ns u64))
+    (ret string)
+    (effects alloc)
+    (if (eq ns (const u64 0)) (do (return "0n")) (do))
+    (if (ge ns (const u64 3600000000000))
+      (do (return (str.concat (str.from_u64 (match (div ns (const u64 3600000000000))
+                                                   (ok v) v (err) (const u64 0))) "H")))
+      (do))
+    (if (ge ns (const u64 60000000000))
+      (do (return (str.concat (str.from_u64 (match (div ns (const u64 60000000000))
+                                                   (ok v) v (err) (const u64 0))) "M")))
+      (do))
+    (if (ge ns (const u64 1000000000))
+      (do (return (str.concat (str.from_u64 (match (div ns (const u64 1000000000))
+                                                   (ok v) v (err) (const u64 0))) "S")))
+      (do))
+    (if (ge ns (const u64 1000000))
+      (do (return (str.concat (str.from_u64 (match (div ns (const u64 1000000))
+                                                   (ok v) v (err) (const u64 0))) "m")))
+      (do))
+    (if (ge ns (const u64 1000))
+      (do (return (str.concat (str.from_u64 (match (div ns (const u64 1000))
+                                                   (ok v) v (err) (const u64 0))) "u")))
+      (do))
+    (return (str.concat (str.from_u64 ns) "n")))
+
+  ;; ------------------------------------------------------------------
+  ;; google.rpc.Status details parser (code=1, message=2)
+  ;; ------------------------------------------------------------------
+
+  (fn gs_sext32
+    (params (u u64))
+    (ret i64)
+    (effects)
+    (let lo (band u (const u64 4294967295)))
+    (if (ne (band lo (const u64 2147483648)) (const u64 0))
+      (do (return (cast wrap i64 (bor lo (const u64 18446744069414584320)))))
+      (do))
+    (return (cast wrap i64 lo)))
+
+  (fn grpc_rpc_status_parse
+    (doc "Parse a google.rpc.Status protobuf payload (fields 1 code, 2 message).")
+    (params (s string))
+    (ret grpc_details_info)
+    (effects alloc)
+    (let pos (const u64 0))
+    (let end (str.len s))
+    (let ok (const bool true))
+    (let has_code (const bool false))
+    (let code_v (const i64 0))
+    (let has_msg (const bool false))
+    (let msg_v "")
+    (while (and ok (lt pos end)) (do
+      (let tr (call w_varint_get s pos end))
+      (let tag (get tr val))
+      (let p (get tr pos))
+      (if (ne (get tr code) (call gs_ok))
+        (do (set ok (const bool false)))
+        (do
+          (let fno (shr tag (const u64 3)))
+          (let wire (band tag (const u64 7)))
+          (if (or (eq fno (const u64 0)) (gt fno (const u64 536870911)))
+            (do (set ok (const bool false)))
+            (do))
+          (if (or (gt wire (const u64 5)) (eq wire (const u64 3)))
+            (do (set ok (const bool false)))
+            (do))
+          (if (eq wire (const u64 4))
+            (do (set ok (const bool false)))
+            (do))
+          (if (and ok (eq wire (const u64 0)))
+            (do
+              (let vr (call w_varint_get s p end))
+              (if (ne (get vr code) (call gs_ok))
+                (do (set ok (const bool false)))
+                (do
+                  (if (eq fno (const u64 1))
+                    (do (set has_code (const bool true))
+                        (set code_v (call gs_sext32 (get vr val))))
+                    (do))
+                  (set pos (get vr pos)))))
+            (do))
+          (if (and ok (eq wire (const u64 2)))
+            (do
+              (let lr (call w_varint_get s p end))
+              (if (ne (get lr code) (call gs_ok))
+                (do (set ok (const bool false)))
+                (do
+                  (let st (get lr pos))
+                  (if (gt (get lr val) (sub end st))
+                    (do (set ok (const bool false)))
+                    (do
+                      (if (eq fno (const u64 2))
+                        (do
+                          (let sl (str.slice s st (get lr val)))
+                          (if (call valid sl)
+                            (do (set has_msg (const bool true)) (set msg_v sl))
+                            (do (set ok (const bool false)))))
+                        (do))
+                      (set pos (add st (get lr val))))))))
+            (do))
+          (if (and ok (eq wire (const u64 1)))
+            (do
+              (if (gt (const u64 8) (sub end p))
+                (do (set ok (const bool false)))
+                (do (set pos (add p (const u64 8))))))
+            (do))
+          (if (and ok (eq wire (const u64 5)))
+            (do
+              (if (gt (const u64 4) (sub end p))
+                (do (set ok (const bool false)))
+                (do (set pos (add p (const u64 4))))))
+            (do))))))
+    (return (make grpc_details_info (field ok ok) (field has_code has_code)
+              (field code code_v) (field message msg_v) (field has_message has_msg))))
+
+  ;; ------------------------------------------------------------------
+  ;; Trailers / status parsing
+  ;; ------------------------------------------------------------------
+
+  (fn gs_parse_dec_i64
+    (doc "Parse a non-negative decimal status string; returns -1 on invalid/overflow.")
+    (params (s string))
+    (ret i64)
+    (effects)
+    (let n (str.len s))
+    (if (eq n (const u64 0)) (do (return (const i64 -1))) (do))
+    (let i (const u64 0))
+    (let val (const u64 0))
+    (let ok (const bool true))
+    (while (and ok (lt i n)) (do
+      (let c (cast wrap u64 (str.byte_at s i)))
+      (if (or (lt c (const u64 48)) (gt c (const u64 57)))
+        (do (set ok (const bool false)))
+        (do
+          (if (gt val (const u64 214748364))
+            (do (set ok (const bool false)))
+            (do
+              (let nv (add (mul val (const u64 10)) (sub c (const u64 48))))
+              (if (gt nv (const u64 2147483647))
+                (do (set ok (const bool false)))
+                (do (set val nv)))))))
+      (set i (add i (const u64 1)))))
+    (if (not ok) (do (return (const i64 -1))) (do))
+    (return (cast wrap i64 val)))
+
+  (fn grpc_status_default
+    (params)
+    (ret grpc_status_result)
+    (effects)
+    (return (make grpc_status_result
+              (field code (call grpc_code_unknown))
+              (field raw_code (const i64 -1))
+              (field has_status (const bool false))
+              (field err (call grpc_err_ok))
+              (field message "")
+              (field has_message (const bool false))
+              (field details "")
+              (field has_details (const bool false))
+              (field details_ok (const bool false))
+              (field details_code (const i64 0))
+              (field has_details_code (const bool false))
+              (field details_message "")
+              (field has_details_message (const bool false))
+              (field details_consistent (const bool true)))))
+
+  (fn grpc_status_parse
+    (doc "Parse gRPC trailers/headers: grpc-status, grpc-message, grpc-status-details-bin.")
+    (params (meta string))
+    (ret grpc_status_result)
+    (effects alloc)
+    (let pos (const u64 0))
+    (let n (str.len meta))
+    (let seen_status (const bool false))
+    (let raw_code (const i64 -1))
+    (let bad_status (const bool false))
+    (let seen_msg (const bool false))
+    (let msg_v "")
+    (let seen_det (const bool false))
+    (let det_raw "")
+    (let det_b64ok (const bool false))
+    (let err (call grpc_err_ok))
+    (while (lt pos n) (do
+      (let e (call grpc_meta_next meta pos))
+      (if (not (get e ok))
+        (do (set err (call grpc_err_meta_value)) (set pos n))
+        (do
+          (let nm (str.slice meta (get e name_off) (get e name_len)))
+          (let vl (str.slice meta (get e val_off) (get e val_len)))
+          (if (call gs_streq nm "grpc-status")
+            (do
+              (if seen_status
+                (do (set err (call grpc_err_meta_duplicate)))
+                (do
+                  (set seen_status (const bool true))
+                  (let pv (call gs_parse_dec_i64 vl))
+                  (set raw_code pv)
+                  (if (lt pv (const i64 0)) (do (set bad_status (const bool true))) (do)))))
+            (do))
+          (if (call gs_streq nm "grpc-message")
+            (do
+              (if seen_msg
+                (do (set err (call grpc_err_meta_duplicate)))
+                (do (set seen_msg (const bool true)) (set msg_v (call grpc_message_unescape vl)))))
+            (do))
+          (if (call gs_streq nm "grpc-status-details-bin")
+            (do
+              (if seen_det
+                (do (set err (call grpc_err_meta_duplicate)))
+                (do
+                  (set seen_det (const bool true))
+                  (set det_raw vl)
+                  (set det_b64ok (call grpc_meta_bin_valid vl))
+                  (if (not det_b64ok)
+                    (do (if (eq err (call grpc_err_ok))
+                          (do (set err (call grpc_err_meta_base64)))
+                          (do)))
+                    (do)))))
+            (do))
+          (set pos (get e next))))))
+    (let code (call grpc_code_unknown))
+    (if seen_status
+      (do
+        (if (and (not bad_status) (and (ge raw_code (const i64 0)) (le raw_code (const i64 16))))
+          (do (set code raw_code))
+          (do (set code (call grpc_code_unknown)))))
+      (do (set code (call grpc_code_unknown))))
+    (let det_bytes "")
+    (let det_ok (const bool false))
+    (let det_has_code (const bool false))
+    (let det_code (const i64 0))
+    (let det_has_msg (const bool false))
+    (let det_msg "")
+    (let consistent (const bool true))
+    (if seen_det
+      (do
+        (if det_b64ok
+          (do
+            (set det_bytes (call grpc_meta_bin_decode det_raw))
+            (let info (call grpc_rpc_status_parse det_bytes))
+            (if (get info ok)
+              (do
+                (set det_ok (const bool true))
+                (set det_has_code (get info has_code))
+                (set det_code (get info code))
+                (set det_has_msg (get info has_message))
+                (set det_msg (get info message)))
+              (do)))
+          (do))
+        (if (and seen_det (not det_ok))
+          (do (set consistent (const bool false)))
+          (do
+            (if (eq code (call grpc_code_ok))
+              (do (set consistent (const bool false)))
+              (do))
+            (if (and det_has_code (and seen_status (ne det_code code)))
+              (do (set consistent (const bool false)))
+              (do))))
+        (if (and seen_det (not consistent))
+          (do
+            (if (eq err (call grpc_err_ok))
+              (do (set err (call grpc_err_status_details)))
+              (do)))
+          (do)))
+      (do))
+    (return (make grpc_status_result
+              (field code code)
+              (field raw_code raw_code)
+              (field has_status seen_status)
+              (field err err)
+              (field message msg_v)
+              (field has_message seen_msg)
+              (field details det_bytes)
+              (field has_details seen_det)
+              (field details_ok det_ok)
+              (field details_code det_code)
+              (field has_details_code det_has_code)
+              (field details_message det_msg)
+              (field has_details_message det_has_msg)
+              (field details_consistent consistent))))
+
+  ;; ------------------------------------------------------------------
+  ;; HTTP status mapping and final status resolution
+  ;; ------------------------------------------------------------------
+
+  (fn grpc_http_status_to_code
+    (doc "Map a non-200 HTTP status code to a gRPC status (gRPC HTTP/2 mapping).")
+    (params (http_status u64))
+    (ret i64)
+    (effects)
+    (if (eq http_status (const u64 400)) (do (return (call grpc_code_internal))) (do))
+    (if (eq http_status (const u64 401)) (do (return (call grpc_code_unauthenticated))) (do))
+    (if (eq http_status (const u64 403)) (do (return (call grpc_code_permission_denied))) (do))
+    (if (eq http_status (const u64 404)) (do (return (call grpc_code_unimplemented))) (do))
+    (if (or (eq http_status (const u64 429)) (or (eq http_status (const u64 502))
+        (or (eq http_status (const u64 503)) (eq http_status (const u64 504)))))
+      (do (return (call grpc_code_unavailable)))
+      (do))
+    (return (call grpc_code_unknown)))
+
+  (fn grpc_status_resolve
+    (doc "Resolve final status from HTTP status, whether trailers arrived, and trailers metadata.")
+    (params (http_status u64) (saw_trailers bool) (meta string))
+    (ret grpc_status_result)
+    (effects alloc)
+    (if (ne http_status (const u64 200))
+      (do
+        (let mapped (call grpc_http_status_to_code http_status))
+        (return (make grpc_status_result
+                  (field code mapped) (field raw_code (const i64 -1))
+                  (field has_status (const bool false)) (field err (call grpc_err_ok))
+                  (field message "") (field has_message (const bool false))
+                  (field details "") (field has_details (const bool false))
+                  (field details_ok (const bool false)) (field details_code (const i64 0))
+                  (field has_details_code (const bool false)) (field details_message "")
+                  (field has_details_message (const bool false))
+                  (field details_consistent (const bool true)))))
+      (do))
+    (let r (call grpc_status_parse meta))
+    (if (get r has_status)
+      (do (return r))
+      (do))
+    ;; HTTP 200 without grpc-status: UNKNOWN when trailers arrived but omitted
+    ;; status; INTERNAL when the stream ended with no trailers at all.
+    (let fallback (if saw_trailers (call grpc_code_unknown) (call grpc_code_internal)))
+    (let fbresult (make grpc_status_result
+              (field code fallback)
+              (field raw_code (get r raw_code))
+              (field has_status (get r has_status))
+              (field err (get r err))
+              (field message (get r message))
+              (field has_message (get r has_message))
+              (field details (get r details))
+              (field has_details (get r has_details))
+              (field details_ok (get r details_ok))
+              (field details_code (get r details_code))
+              (field has_details_code (get r has_details_code))
+              (field details_message (get r details_message))
+              (field has_details_message (get r has_details_message))
+              (field details_consistent (get r details_consistent))))
+    (drop r)
+    (return fbresult))
+)

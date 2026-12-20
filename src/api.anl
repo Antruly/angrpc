@@ -1,0 +1,108 @@
+(anl 1
+  (module angrpc.api)
+
+  (import "model.anl" (only grpc_err_ok))
+  (import "schema.anl"
+    (only pb_schema_load_checked pb_schema_free pb_schema_find_msg))
+  (import "pb.anl"
+    (only pb_msg_new pb_msg_free pb_decode pb_encode))
+  (import "grpc_headers.anl"
+    (only grpc_request_headers_validate grpc_response_headers_validate))
+  (import "grpc_status.anl"
+    (only grpc_status_resolve grpc_timeout_parse grpc_timeout_format))
+  (import "grpc_frame.anl"
+    (only grpc_frames_new grpc_message_frames grpc_frames_end
+          grpc_frames_free grpc_event_count grpc_event_type grpc_event_code
+          grpc_event_msg))
+
+  ;; Thin façade helpers over the protocol modules. Each underlying module can
+  ;; also be imported directly for zero-copy access to handles and spans.
+
+  (fn angrpc_pb_roundtrip
+    (doc "Load a FileDescriptorSet, decode msg_name from bytes, and return canonical re-encoded bytes (empty on error).")
+    (params (schema_bytes string) (msg_name string) (msg_bytes string))
+    (ret string)
+    (effects alloc)
+    (let sr (call pb_schema_load_checked schema_bytes))
+    (if (ne (get sr code) (const i64 0))
+      (do (return ""))
+      (do))
+    (let schema (get sr handle))
+    (let mid (call pb_schema_find_msg schema msg_name))
+    (if (eq mid (const u64 18446744073709551615))
+      (do (call pb_schema_free schema) (return ""))
+      (do))
+    (let h (call pb_msg_new schema mid))
+    (let dr (call pb_decode h msg_bytes))
+    (let code (get dr code))
+    (drop dr)
+    (if (ne code (const i64 0))
+      (do (call pb_msg_free h) (call pb_schema_free schema) (return ""))
+      (do))
+    (let out (call pb_encode h))
+    (call pb_msg_free h)
+    (call pb_schema_free schema)
+    (return out))
+
+  (fn angrpc_grpc_request_headers_check
+    (doc "Validate gRPC request headers; returns 0 or a grpc_err_* code.")
+    (params (meta string))
+    (ret i64)
+    (effects alloc)
+    (let r (call grpc_request_headers_validate meta))
+    (let c (get r code))
+    (drop r)
+    (return c))
+
+  (fn angrpc_grpc_response_headers_check
+    (params (meta string))
+    (ret i64)
+    (effects alloc)
+    (let r (call grpc_response_headers_validate meta))
+    (let c (get r code))
+    (drop r)
+    (return c))
+
+  (fn angrpc_grpc_status_code
+    (doc "Resolve the final gRPC status code from HTTP status, trailers presence, and trailers metadata.")
+    (params (http_status u64) (saw_trailers bool) (meta string))
+    (ret i64)
+    (effects alloc)
+    (let r (call grpc_status_resolve http_status saw_trailers meta))
+    (let c (get r code))
+    (drop r)
+    (return c))
+
+  (fn angrpc_grpc_timeout_canonical
+    (doc "Parse and re-format a grpc-timeout string; empty string when invalid.")
+    (params (s string))
+    (ret string)
+    (effects alloc)
+    (let r (call grpc_timeout_parse s))
+    (if (not (get r ok)) (do (return "")) (do))
+    (return (call grpc_timeout_format (get r ns))))
+
+  (fn angrpc_grpc_first_message
+    (doc "Feed buf to a fresh frame parser and return the first decoded message (empty on error/none).")
+    (params (buf string) (encoding u32) (max_msg u64))
+    (ret string)
+    (effects alloc)
+    (let p (call grpc_frames_new max_msg encoding max_msg))
+    (if (eq p (const i64 0)) (do (return "")) (do))
+    (let ret (call grpc_message_frames p buf (const u64 0) (str.len buf)))
+    (let out "")
+    (if (eq ret (const i64 0))
+      (do
+        (let ec (call grpc_event_count p))
+        (let i (const u64 0))
+        (while (lt i ec) (do
+          (if (and (eq (str.len out) (const u64 0)) (eq (call grpc_event_type p i) (const u32 2)))
+            (do (set out (call grpc_event_msg p i)))
+            (do))
+          (set i (add i (const u64 1))))))
+      (do))
+    (let eok (call grpc_frames_end p))
+    (drop eok)
+    (call grpc_frames_free p)
+    (return out))
+)

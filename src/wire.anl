@@ -1,0 +1,305 @@
+(anl 1
+  (module angrpc.wire)
+
+  (import "model.anl"
+    (only pb_ok pb_err_truncated pb_err_varint_overflow pb_err_wire_type
+          pb_err_field_number pb_err_length pb_err_size
+          pb_decode_result pb_uint_result
+          pb_wire_varint pb_wire_fixed64 pb_wire_len pb_wire_fixed32))
+
+  ;; ------------------------------------------------------------------
+  ;; Varint
+  ;; ------------------------------------------------------------------
+
+  (fn w_varint_get
+    (doc "Decode one unsigned 64-bit varint from s[pos:end]. Up to 10 bytes; overflow rejected.")
+    (params (s string) (pos u64) (end u64))
+    (ret pb_uint_result)
+    (effects)
+    (let p pos)
+    (let i (const u64 0))
+    (let val (const u64 0))
+    (let code (const i64 0))
+    (let done (const bool false))
+    (while (and (not done) (lt i (const u64 10)))
+      (do
+        (if (ge p end)
+          (do
+            (set code (call pb_err_truncated))
+            (set done (const bool true)))
+          (do
+            (let b (cast wrap u64 (str.byte_at s p)))
+            (if (eq i (const u64 9))
+              (do
+                (if (gt b (const u64 1))
+                  (do
+                    (set code (call pb_err_varint_overflow))
+                    (set done (const bool true)))
+                  (do
+                    (set p (add p (const u64 1)))
+                    (set val (bor val (shl b (const u64 63))))
+                    (set done (const bool true)))))
+              (do
+                (set p (add p (const u64 1)))
+                (set val (bor val (shl (band b (const u64 127)) (mul i (const u64 7)))))
+                (if (lt b (const u64 128))
+                  (do (set done (const bool true)))
+                  (do (set i (add i (const u64 1)))))))))))
+    (if (not done)
+      (do (set code (call pb_err_varint_overflow)))
+      (do))
+    (return (make pb_uint_result
+              (field code code)
+              (field val val)
+              (field pos p))))
+
+  (fn w_varint_size
+    (doc "Number of bytes in the canonical varint encoding of x (1..10).")
+    (params (x u64))
+    (ret u64)
+    (effects)
+    (if (lt x (const u64 128)) (do (return (const u64 1))) (do))
+    (if (lt x (const u64 16384)) (do (return (const u64 2))) (do))
+    (if (lt x (const u64 2097152)) (do (return (const u64 3))) (do))
+    (if (lt x (const u64 268435456)) (do (return (const u64 4))) (do))
+    (if (lt x (const u64 34359738368)) (do (return (const u64 5))) (do))
+    (if (lt x (const u64 4398046511104)) (do (return (const u64 6))) (do))
+    (if (lt x (const u64 562949953421312)) (do (return (const u64 7))) (do))
+    (if (lt x (const u64 72057594037927936)) (do (return (const u64 8))) (do))
+    (if (lt x (const u64 9223372036854775808)) (do (return (const u64 9))) (do))
+    (return (const u64 10)))
+
+  (fn w_varint_put
+    (doc "Append canonical varint bytes for x to a bytes buffer.")
+    (params (hb i64) (x u64))
+    (ret bool)
+    (effects alloc)
+    (let v x)
+    (let ok (const bool true))
+    (while (ge v (const u64 128)) (do
+      (let b (cast wrap u32 (bor (band v (const u64 127)) (const u64 128))))
+      (set ok (bytes.append_u8 hb b))
+      (set v (shr v (const u64 7)))))
+    (set ok (bytes.append_u8 hb (cast wrap u32 v)))
+    (return ok))
+
+  (fn w_varint_put_n
+    (doc "Append canonical varint bytes; caller discards the bool result.")
+    (params (hb i64) (x u64))
+    (ret unit)
+    (effects alloc)
+    (let ok (call w_varint_put hb x))
+    (drop ok)
+    (return (const unit)))
+
+  ;; ------------------------------------------------------------------
+  ;; ZigZag
+  ;; ------------------------------------------------------------------
+
+  (fn w_zigzag32_encode
+    (params (v i64))
+    (ret u64)
+    (effects)
+    (let u (cast wrap u32 v))
+    (let signmask (sub (const u32 0) (shr u (const u32 31))))
+    (let z (bxor (shl u (const u32 1)) signmask))
+    (return (cast wrap u64 z)))
+
+  (fn w_zigzag32_decode
+    (params (u u32))
+    (ret i64)
+    (effects)
+    (let s (bxor (shr u (const u32 1)) (sub (const u32 0) (band u (const u32 1)))))
+    (let z (cast wrap u64 s))
+    (if (ne (band z (const u64 2147483648)) (const u64 0))
+      (do (return (cast wrap i64 (bor z (const u64 18446744071562067968)))))
+      (do))
+    (return (cast wrap i64 z)))
+
+  (fn w_zigzag64_encode
+    (params (v i64))
+    (ret u64)
+    (effects)
+    (let u (cast wrap u64 v))
+    (let signmask (sub (const u64 0) (shr u (const u64 63))))
+    (return (bxor (shl u (const u64 1)) signmask)))
+
+  (fn w_zigzag64_decode
+    (params (u u64))
+    (ret i64)
+    (effects)
+    (let s (bxor (shr u (const u64 1)) (sub (const u64 0) (band u (const u64 1)))))
+    (return (cast wrap i64 s)))
+
+  ;; ------------------------------------------------------------------
+  ;; Signed/unsigned truncation and sign extension helpers
+  ;; ------------------------------------------------------------------
+
+  (fn w_sext32
+    (params (u u64))
+    (ret i64)
+    (effects)
+    (let lo (band u (const u64 4294967295)))
+    (if (ne (band lo (const u64 2147483648)) (const u64 0))
+      (do (return (cast wrap i64 (bor lo (const u64 18446744069414584320)))))
+      (do))
+    (return (cast wrap i64 lo)))
+
+  (fn w_i32_bits
+    (doc "Low 32 bits of v, sign-extended to 64 bits (canonical int32 varint bits).")
+    (params (v i64))
+    (ret u64)
+    (effects)
+    (let lo (band (cast wrap u64 v) (const u64 4294967295)))
+    (if (ne (band lo (const u64 2147483648)) (const u64 0))
+      (do (return (bor lo (const u64 18446744069414584320))))
+      (do))
+    (return lo))
+
+  (fn w_sint32_bits
+    (params (v i64))
+    (ret u64)
+    (effects)
+    (return (call w_zigzag32_encode v)))
+
+  ;; ------------------------------------------------------------------
+  ;; Fixed-width reads/writes
+  ;; ------------------------------------------------------------------
+
+  (fn w_read_u32_le
+    (params (s string) (pos u64))
+    (ret u32)
+    (effects)
+    (return (str.load_u32_le s pos)))
+
+  (fn w_read_u64_le
+    (params (s string) (pos u64))
+    (ret u64)
+    (effects)
+    (return (str.load_u64_le s pos)))
+
+  (fn w_put_u32_le
+    (params (hb i64) (v u32))
+    (ret unit)
+    (effects alloc)
+    (let ok1 (bytes.append2_u8 hb (cast wrap u32 (band v (const u32 255)))
+                              (cast wrap u32 (band (shr v (const u32 8)) (const u32 255)))))
+    (let ok2 (bytes.append2_u8 hb (cast wrap u32 (band (shr v (const u32 16)) (const u32 255)))
+                              (cast wrap u32 (shr v (const u32 24)))))
+    (drop ok1) (drop ok2)
+    (return (const unit)))
+
+  (fn w_put_u64_le
+    (params (hb i64) (v u64))
+    (ret unit)
+    (effects alloc)
+    (call w_put_u32_le hb (cast wrap u32 v))
+    (call w_put_u32_le hb (cast wrap u32 (shr v (const u64 32))))
+    (return (const unit)))
+
+  (fn w_read_u32_be
+    (params (s string) (pos u64))
+    (ret u32)
+    (effects)
+    (let b0 (cast wrap u32 (str.byte_at s pos)))
+    (let b1 (cast wrap u32 (str.byte_at s (add pos (const u64 1)))))
+    (let b2 (cast wrap u32 (str.byte_at s (add pos (const u64 2)))))
+    (let b3 (cast wrap u32 (str.byte_at s (add pos (const u64 3)))))
+    (return (bor (shl b0 (const u32 24))
+                 (bor (shl b1 (const u32 16))
+                      (bor (shl b2 (const u32 8)) b3)))))
+
+  (fn w_put_u32_be
+    (params (hb i64) (v u32))
+    (ret unit)
+    (effects alloc)
+    (let r1 (bytes.append2_u8 hb (cast wrap u32 (shr v (const u32 24)))
+                                (cast wrap u32 (band (shr v (const u32 16)) (const u32 255)))))
+    (let r2 (bytes.append2_u8 hb (cast wrap u32 (band (shr v (const u32 8)) (const u32 255)))
+                                (cast wrap u32 (band v (const u32 255)))))
+    (drop r1) (drop r2)
+    (return (const unit)))
+
+  ;; ------------------------------------------------------------------
+  ;; Tags
+  ;; ------------------------------------------------------------------
+
+  (fn w_tag_valid_number
+    (params (field_no u64))
+    (ret bool)
+    (effects)
+    ;; 1..2^29-1; 19000..19999 are reserved in schemas. The wire parser
+    ;; accepts reserved numbers as unknown fields, matching official protobuf.
+    (return (and (ge field_no (const u64 1)) (le field_no (const u64 536870911)))))
+
+  (fn w_tag_number
+    (params (tag u64))
+    (ret u64)
+    (effects)
+    (return (shr tag (const u64 3))))
+
+  (fn w_tag_wire
+    (params (tag u64))
+    (ret u32)
+    (effects)
+    (return (cast wrap u32 (band tag (const u64 7)))))
+
+  (fn w_tag_make
+    (params (field_no u64) (wire u32))
+    (ret u64)
+    (effects)
+    (return (bor (shl field_no (const u64 3)) (cast wrap u64 wire))))
+
+  ;; Expected wire type for a FieldDescriptorProto.Type. Returns 0xFFFFFFFF
+  ;; for group (start/end handled specially).
+  (fn w_type_wire
+    (params (ty u32))
+    (ret u32)
+    (effects)
+    (if (or (eq ty (const u32 3)) (or (eq ty (const u32 4))
+        (or (eq ty (const u32 5)) (or (eq ty (const u32 8))
+        (or (eq ty (const u32 13)) (or (eq ty (const u32 14))
+        (or (eq ty (const u32 17)) (eq ty (const u32 18)))))))))
+      (do (return (const u32 0))) (do))
+    (if (or (eq ty (const u32 1)) (or (eq ty (const u32 6))
+        (eq ty (const u32 16))))
+      (do (return (const u32 1))) (do))
+    (if (or (eq ty (const u32 9)) (or (eq ty (const u32 11)) (eq ty (const u32 12))))
+      (do (return (const u32 2))) (do))
+    (if (or (eq ty (const u32 2)) (or (eq ty (const u32 7))
+        (or (eq ty (const u32 15)) (eq ty (const u32 17)))))
+      (do (return (const u32 5))) (do))
+    (if (eq ty (const u32 10)) (do (return (const u32 4294967295))) (do))
+    (return (const u32 4294967295)))
+
+  (fn w_type_packable
+    (params (ty u32))
+    (ret bool)
+    (effects)
+    (if (or (eq ty (const u32 9)) (or (eq ty (const u32 10))
+        (or (eq ty (const u32 11)) (eq ty (const u32 12)))))
+      (do (return (const bool false))) (do))
+    (return (const bool true)))
+
+  (fn w_field_is_map_entry
+    (params (flags u32))
+    (ret bool)
+    (effects)
+    (return (ne (band flags (const u32 1)) (const u32 0))))
+
+  ;; ------------------------------------------------------------------
+  ;; Helpers for computing length-delimited size
+  ;; ------------------------------------------------------------------
+
+  (fn w_len_delim_size
+    (params (payload_len u64))
+    (ret u64)
+    (effects)
+    (return (add (call w_varint_size payload_len) payload_len)))
+
+  (fn w_tag_size
+    (params (field_no u64) (wire u32))
+    (ret u64)
+    (effects)
+    (return (call w_varint_size (call w_tag_make field_no wire))))
+)

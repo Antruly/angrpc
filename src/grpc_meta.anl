@@ -1,0 +1,476 @@
+(anl 1
+  (module angrpc.grpc_meta)
+
+  (import "model.anl"
+    (only grpc_err_ok grpc_err_meta_name grpc_err_meta_value grpc_err_meta_base64
+          grpc_err_truncated))
+  (import "wire.anl" (only w_put_u32_le w_read_u32_le))
+
+  ;; Metadata list wire format used at the angrpc boundary (HTTP/2 headers
+  ;; after HPACK decoding, flattened into one string):
+  ;;   repeated { u32le name_len, name bytes, u32le value_len, value bytes }
+  ;; Names/values are raw header bytes. For "-bin" keys, the HTTP/2 value is
+  ;; Base64 (padded or unpadded, comma-separated values allowed).
+
+  (type struct grpc_meta_entry
+    (field ok bool)
+    (field name_off u64)
+    (field name_len u64)
+    (field val_off u64)
+    (field val_len u64)
+    (field next u64))
+
+  (fn g_streq
+    (params (a string) (b string))
+    (ret bool)
+    (effects)
+    (let n (str.len a))
+    (if (ne n (str.len b)) (do (return (const bool false))) (do))
+    (let i (const u64 0))
+    (while (lt i n) (do
+      (if (ne (str.byte_at a i) (str.byte_at b i))
+        (do (return (const bool false)))
+        (do))
+      (set i (add i (const u64 1)))))
+    (return (const bool true)))
+
+  (fn grpc_meta_new
+    (doc "Create a metadata builder handle (bytes buffer).")
+    (params)
+    (ret i64)
+    (effects alloc)
+    (return (bytes.new (const u64 64))))
+
+  (fn grpc_meta_add
+    (doc "Append one name/value pair to a metadata builder.")
+    (params (h i64) (name string) (value string))
+    (ret bool)
+    (effects alloc)
+    (call w_put_u32_le h (cast wrap u32 (str.len name)))
+    (let a1 (bytes.append_str h name))
+    (call w_put_u32_le h (cast wrap u32 (str.len value)))
+    (let a2 (bytes.append_str h value))
+    (return (and a1 a2)))
+
+  (fn grpc_meta_to_string
+    (params (h i64))
+    (ret string)
+    (effects alloc)
+    (return (bytes.to_string h)))
+
+  (fn grpc_meta_take_string
+    (params (h i64))
+    (ret string)
+    (effects alloc)
+    (return (bytes.take_string h)))
+
+  (fn grpc_meta_free
+    (params (h i64))
+    (ret unit)
+    (effects alloc)
+    (bytes.free h)
+    (return (const unit)))
+
+  (fn grpc_meta_next
+    (params (meta string) (pos u64))
+    (ret grpc_meta_entry)
+    (effects)
+    (let n (str.len meta))
+    (if (gt (add pos (const u64 4)) n)
+      (do (return (make grpc_meta_entry (field ok (const bool false))
+                        (field name_off (const u64 0)) (field name_len (const u64 0))
+                        (field val_off (const u64 0)) (field val_len (const u64 0))
+                        (field next n))))
+      (do))
+    (let nl (cast wrap u64 (call w_read_u32_le meta pos)))
+    (let p1 (add pos (const u64 4)))
+    (if (gt (add p1 nl) n)
+      (do (return (make grpc_meta_entry (field ok (const bool false))
+                        (field name_off (const u64 0)) (field name_len (const u64 0))
+                        (field val_off (const u64 0)) (field val_len (const u64 0))
+                        (field next n))))
+      (do))
+    (let p2 (add p1 nl))
+    (if (gt (add p2 (const u64 4)) n)
+      (do (return (make grpc_meta_entry (field ok (const bool false))
+                        (field name_off (const u64 0)) (field name_len (const u64 0))
+                        (field val_off (const u64 0)) (field val_len (const u64 0))
+                        (field next n))))
+      (do))
+    (let vl (cast wrap u64 (call w_read_u32_le meta p2)))
+    (let p3 (add p2 (const u64 4)))
+    (if (gt (add p3 vl) n)
+      (do (return (make grpc_meta_entry (field ok (const bool false))
+                        (field name_off (const u64 0)) (field name_len (const u64 0))
+                        (field val_off (const u64 0)) (field val_len (const u64 0))
+                        (field next n))))
+      (do))
+    (return (make grpc_meta_entry
+              (field ok (const bool true))
+              (field name_off p1) (field name_len nl)
+              (field val_off p3) (field val_len vl)
+              (field next (add p3 vl)))))
+
+  (fn grpc_meta_count
+    (params (meta string))
+    (ret u64)
+    (effects)
+    (let pos (const u64 0))
+    (let n (str.len meta))
+    (let cnt (const u64 0))
+    (let done (const bool false))
+    (while (and (not done) (lt pos n)) (do
+      (let e (call grpc_meta_next meta pos))
+      (if (get e ok)
+        (do (set cnt (add cnt (const u64 1))) (set pos (get e next)))
+        (do (set done (const bool true))))))
+    (return cnt))
+
+  (fn grpc_meta_nth
+    (doc "Return the idx-th metadata entry. ok=false when out of range/malformed.")
+    (params (meta string) (idx u64))
+    (ret grpc_meta_entry)
+    (effects)
+    (let pos (const u64 0))
+    (let n (str.len meta))
+    (let i (const u64 0))
+    (while (lt pos n) (do
+      (let e (call grpc_meta_next meta pos))
+      (if (get e ok)
+        (do
+          (if (eq i idx)
+            (do
+              (return (make grpc_meta_entry
+                        (field ok (const bool true))
+                        (field name_off (get e name_off)) (field name_len (get e name_len))
+                        (field val_off (get e val_off)) (field val_len (get e val_len))
+                        (field next (get e next)))))
+            (do))
+          (set i (add i (const u64 1)))
+          (set pos (get e next)))
+        (do (set pos n)))))
+    (return (make grpc_meta_entry (field ok (const bool false))
+              (field name_off (const u64 0)) (field name_len (const u64 0))
+              (field val_off (const u64 0)) (field val_len (const u64 0))
+              (field next (const u64 0)))))
+
+  (fn grpc_meta_name_at
+    (params (meta string) (idx u64))
+    (ret string)
+    (effects alloc)
+    (let e (call grpc_meta_nth meta idx))
+    (if (not (get e ok)) (do (return "")) (do))
+    (return (str.slice meta (get e name_off) (get e name_len))))
+
+  (fn grpc_meta_value_at
+    (params (meta string) (idx u64))
+    (ret string)
+    (effects alloc)
+    (let e (call grpc_meta_nth meta idx))
+    (if (not (get e ok)) (do (return "")) (do))
+    (return (str.slice meta (get e val_off) (get e val_len))))
+
+  (fn grpc_meta_get
+    (doc "First value for name, or empty string when absent.")
+    (params (meta string) (name string))
+    (ret string)
+    (effects alloc)
+    (let pos (const u64 0))
+    (let n (str.len meta))
+    (while (lt pos n) (do
+      (let e (call grpc_meta_next meta pos))
+      (if (get e ok)
+        (do
+          (let nm (str.slice meta (get e name_off) (get e name_len)))
+          (if (call g_streq nm name)
+            (do (return (str.slice meta (get e val_off) (get e val_len))))
+            (do))
+          (set pos (get e next)))
+        (do (set pos n)))))
+    (return ""))
+
+  (fn grpc_meta_has
+    (params (meta string) (name string))
+    (ret bool)
+    (effects alloc)
+    (let pos (const u64 0))
+    (let n (str.len meta))
+    (while (lt pos n) (do
+      (let e (call grpc_meta_next meta pos))
+      (if (get e ok)
+        (do
+          (let nm (str.slice meta (get e name_off) (get e name_len)))
+          (if (call g_streq nm name) (do (return (const bool true))) (do))
+          (set pos (get e next)))
+        (do (set pos n)))))
+    (return (const bool false)))
+
+  (fn grpc_meta_count_name
+    (params (meta string) (name string))
+    (ret u64)
+    (effects alloc)
+    (let pos (const u64 0))
+    (let n (str.len meta))
+    (let cnt (const u64 0))
+    (while (lt pos n) (do
+      (let e (call grpc_meta_next meta pos))
+      (if (get e ok)
+        (do
+          (let nm (str.slice meta (get e name_off) (get e name_len)))
+          (if (call g_streq nm name) (do (set cnt (add cnt (const u64 1)))) (do))
+          (set pos (get e next)))
+        (do (set pos n)))))
+    (return cnt))
+
+  (fn grpc_meta_join
+    (doc "All values for name joined with commas (HTTP/2 duplicate semantics).")
+    (params (meta string) (name string))
+    (ret string)
+    (effects alloc)
+    (let pos (const u64 0))
+    (let n (str.len meta))
+    (let hb (bytes.new (const u64 64)))
+    (let first (const bool true))
+    (while (lt pos n) (do
+      (let e (call grpc_meta_next meta pos))
+      (if (get e ok)
+        (do
+          (let nm (str.slice meta (get e name_off) (get e name_len)))
+          (if (call g_streq nm name)
+            (do
+              (if (not first)
+                (do (let cok (bytes.append_u8 hb (const u32 44))) (drop cok))
+                (do))
+              (let vok (bytes.append_range hb meta (get e val_off)
+                                           (add (get e val_off) (get e val_len))))
+              (drop vok)
+              (set first (const bool false)))
+            (do))
+          (set pos (get e next)))
+        (do (set pos n)))))
+    (let out (bytes.take_string hb))
+    (bytes.free hb)
+    (return out))
+
+  ;; ------------------------------------------------------------------
+  ;; Names and Base64 (-bin) validation
+  ;; ------------------------------------------------------------------
+
+  (fn grpc_name_char_ok
+    (params (c u8))
+    (ret bool)
+    (effects)
+    (let x (cast wrap u64 c))
+    (if (and (ge x (const u64 97)) (le x (const u64 122))) (do (return (const bool true))) (do))
+    (if (and (ge x (const u64 48)) (le x (const u64 57))) (do (return (const bool true))) (do))
+    (if (or (eq x (const u64 95)) (or (eq x (const u64 45)) (eq x (const u64 46))))
+      (do (return (const bool true))) (do))
+    (return (const bool false)))
+
+  (fn grpc_meta_name_valid
+    (doc "Validate an HTTP/2/gRPC header name (allow_pseudo permits a leading colon).")
+    (params (name string) (allow_pseudo bool))
+    (ret bool)
+    (effects)
+    (let n (str.len name))
+    (if (eq n (const u64 0)) (do (return (const bool false))) (do))
+    (let start (const u64 0))
+    (if (eq (str.byte_at name (const u64 0)) (const u8 58))
+      (do
+        (if (not allow_pseudo) (do (return (const bool false))) (do))
+        (if (eq n (const u64 1)) (do (return (const bool false))) (do))
+        (set start (const u64 1)))
+      (do))
+    (let i start)
+    (while (lt i n) (do
+      (if (not (call grpc_name_char_ok (str.byte_at name i)))
+        (do (return (const bool false)))
+        (do))
+      (set i (add i (const u64 1)))))
+    (return (const bool true)))
+
+  (fn grpc_meta_name_is_bin
+    (params (name string))
+    (ret bool)
+    (effects)
+    (let n (str.len name))
+    (if (lt n (const u64 4)) (do (return (const bool false))) (do))
+    (let tail (str.slice name (sub n (const u64 4)) (const u64 4)))
+    (return (call g_streq tail "-bin")))
+
+  (fn grpc_meta_ascii_valid
+    (params (value string))
+    (ret bool)
+    (effects)
+    (let n (str.len value))
+    (let i (const u64 0))
+    (while (lt i n) (do
+      (let x (cast wrap u64 (str.byte_at value i)))
+      (if (or (lt x (const u64 32)) (gt x (const u64 126)))
+        (do (return (const bool false)))
+        (do))
+      (set i (add i (const u64 1)))))
+    (return (const bool true)))
+
+  (fn grpc_b64_val
+    (params (c u8))
+    (ret i64)
+    (effects)
+    (let x (cast wrap u64 c))
+    (if (and (ge x (const u64 65)) (le x (const u64 90)))
+      (do (return (cast wrap i64 (sub x (const u64 65))))) (do))
+    (if (and (ge x (const u64 97)) (le x (const u64 122)))
+      (do (return (cast wrap i64 (add (sub x (const u64 97)) (const u64 26))))) (do))
+    (if (and (ge x (const u64 48)) (le x (const u64 57)))
+      (do (return (cast wrap i64 (add (sub x (const u64 48)) (const u64 52))))) (do))
+    (if (eq x (const u64 43)) (do (return (const i64 62))) (do))
+    (if (eq x (const u64 47)) (do (return (const i64 63))) (do))
+    (return (const i64 -1)))
+
+  (fn grpc_b64_segment_valid
+    (doc "Validate one Base64 segment (standard alphabet, padded or unpadded).")
+    (params (s string))
+    (ret bool)
+    (effects)
+    (let n (str.len s))
+    (if (eq n (const u64 0)) (do (return (const bool true))) (do))
+    (let pad (const u64 0))
+    (if (and (ge n (const u64 1)) (eq (str.byte_at s (sub n (const u64 1))) (const u8 61)))
+      (do
+        (set pad (const u64 1))
+        (if (and (ge n (const u64 2)) (eq (str.byte_at s (sub n (const u64 2))) (const u8 61)))
+          (do (set pad (const u64 2)))
+          (do)))
+      (do))
+    (if (gt pad (const u64 0))
+      (do
+        (if (ne (band n (const u64 3)) (const u64 0)) (do (return (const bool false))) (do)))
+      (do))
+    (let data_len (sub n pad))
+    (let r (band data_len (const u64 3)))
+    (if (eq r (const u64 1)) (do (return (const bool false))) (do))
+    (if (and (gt pad (const u64 0)) (ne r (sub (const u64 4) pad)))
+      (do (return (const bool false)))
+      (do))
+    (let i (const u64 0))
+    (while (lt i data_len) (do
+      (if (lt (call grpc_b64_val (str.byte_at s i)) (const i64 0))
+        (do (return (const bool false)))
+        (do))
+      (set i (add i (const u64 1)))))
+    (return (const bool true)))
+
+  (fn grpc_meta_bin_valid
+    (doc "Validate a -bin header value: comma-separated Base64 segments.")
+    (params (value string))
+    (ret bool)
+    (effects)
+    (let n (str.len value))
+    (let start (const u64 0))
+    (let i (const u64 0))
+    (while (le i n) (do
+      (let at_end (eq i n))
+      (let at_comma (and (not at_end) (eq (str.byte_at value i) (const u8 44))))
+      (if (or at_comma at_end)
+        (do
+          (let seg (str.slice value start (sub i start)))
+          (if (not (call grpc_b64_segment_valid seg))
+            (do (return (const bool false)))
+            (do))
+          (set start (add i (const u64 1))))
+        (do))
+      (set i (add i (const u64 1)))))
+    (return (const bool true)))
+
+  (fn grpc_b64_decode_segment
+    (params (s string))
+    (ret string)
+    (effects alloc)
+    (let n (str.len s))
+    (let hb (bytes.new (add n (const u64 4))))
+    (let acc (const u32 0))
+    (let bits (const u32 0))
+    (let i (const u64 0))
+    (let ok (const bool true))
+    (while (and ok (lt i n)) (do
+      (let c (str.byte_at s i))
+      (if (ne c (const u8 61))
+        (do
+          (let v (call grpc_b64_val c))
+          (if (lt v (const i64 0))
+            (do (set ok (const bool false)))
+            (do
+              (set acc (bor (shl acc (const u32 6)) (cast wrap u32 v)))
+              (set bits (add bits (const u32 6)))
+              (if (ge bits (const u32 8))
+                (do
+                  (set bits (sub bits (const u32 8)))
+                  (let b (cast wrap u32 (band (shr acc bits) (const u32 255))))
+                  (let aok (bytes.append_u8 hb b))
+                  (drop aok)
+                  (let mask (if (gt bits (const u32 0))
+                                (sub (shl (const u32 1) bits) (const u32 1))
+                                (const u32 0)))
+                  (set acc (band acc mask)))
+                (do)))))
+        (do))
+      (set i (add i (const u64 1)))))
+    (let out (bytes.take_string hb))
+    (bytes.free hb)
+    (if (not ok) (do (return "")) (do))
+    (return out))
+
+  (fn grpc_meta_bin_decode
+    (doc "Decode all comma-separated Base64 values of a -bin header and concatenate the bytes.")
+    (params (value string))
+    (ret string)
+    (effects alloc)
+    (let n (str.len value))
+    (let start (const u64 0))
+    (let i (const u64 0))
+    (let hb (bytes.new (add n (const u64 4))))
+    (while (le i n) (do
+      (let at_end (eq i n))
+      (let at_comma (and (not at_end) (eq (str.byte_at value i) (const u8 44))))
+      (if (or at_comma at_end)
+        (do
+          (let seg (str.slice value start (sub i start)))
+          (let dec (call grpc_b64_decode_segment seg))
+          (let aok (bytes.append_str hb dec))
+          (drop aok)
+          (set start (add i (const u64 1))))
+        (do))
+      (set i (add i (const u64 1)))))
+    (let out (bytes.take_string hb))
+    (bytes.free hb)
+    (return out))
+
+  (fn grpc_meta_validate
+    (doc "Validate a custom metadata list. Returns grpc_err_* (0 = valid).")
+    (params (meta string))
+    (ret i64)
+    (effects alloc)
+    (let pos (const u64 0))
+    (let n (str.len meta))
+    (while (lt pos n) (do
+      (let e (call grpc_meta_next meta pos))
+      (if (not (get e ok))
+        (do (return (call grpc_err_meta_value)))
+        (do))
+      (let nm (str.slice meta (get e name_off) (get e name_len)))
+      (if (not (call grpc_meta_name_valid nm (const bool false)))
+        (do (return (call grpc_err_meta_name)))
+        (do))
+      (let vl (str.slice meta (get e val_off) (get e val_len)))
+      (if (call grpc_meta_name_is_bin nm)
+        (do
+          (if (not (call grpc_meta_bin_valid vl))
+            (do (return (call grpc_err_meta_base64)))
+            (do)))
+        (do
+          (if (not (call grpc_meta_ascii_valid vl))
+            (do (return (call grpc_err_meta_value)))
+            (do))))
+      (set pos (get e next))))
+    (return (call grpc_err_ok)))
+)
