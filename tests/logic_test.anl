@@ -38,8 +38,8 @@
           grpc_message_frames grpc_event_count grpc_event_type
           grpc_event_code grpc_event_seq grpc_event_compressed
           grpc_event_msg grpc_event_len grpc_frame_encode
-          grpc_frame_encode_compressed grpc_frame_peek
-          grpc_frame_peek_status grpc_frame_peek_flag
+          grpc_frame_encode_compressed grpc_frame_encode_to_buffer
+          grpc_frame_peek grpc_frame_peek_status grpc_frame_peek_flag
           grpc_frame_peek_len grpc_events_clear))
   (import "../src/grpc_call.anl"
     (only grpc_call_new grpc_call_new_typed grpc_call_free grpc_call_reset
@@ -228,6 +228,22 @@
     (let pk9 (call grpc_frame_peek both (const u64 4) (const u64 5)))
     (call assert_eq_i64 (call grpc_frame_peek_status pk9) (const i64 0))
     (call assert_eq_u64 (call grpc_frame_peek_len pk9) (const u64 0))
+    ;; encode_to_buffer small-frame fast path is byte-exact across repeated calls.
+    (let eb (bytes.new (const u64 64)))
+    (let en1 (call grpc_frame_encode_to_buffer eb "hi"))
+    (call assert_eq_u64 en1 (const u64 7))
+    (call assert_eq_string (call hex_encode (bytes.as_string eb (const u64 0) en1)) "00000000026869")
+    (let en2 (call grpc_frame_encode_to_buffer eb "hi"))
+    (call assert_eq_u64 en2 (const u64 7))
+    (call assert_eq_u64 (bytes.len eb) (const u64 7))
+    (call assert_eq_string (call hex_encode (bytes.as_string eb (const u64 0) en2)) "00000000026869")
+    (let en3 (call grpc_frame_encode_to_buffer eb "xyz"))
+    (call assert_eq_u64 en3 (const u64 8))
+    (call assert_eq_string (call hex_encode (bytes.as_string eb (const u64 0) en3)) "000000000378797a")
+    (let en4 (call grpc_frame_encode_to_buffer eb "hi"))
+    (call assert_eq_u64 en4 (const u64 7))
+    (call assert_eq_string (call hex_encode (bytes.as_string eb (const u64 0) en4)) "00000000026869")
+    (bytes.free eb)
     (println "g-gz")
     ;; compressed frame roundtrip
     (let gz (call grpc_frame_encode_compressed "hello" (const u32 1)))
