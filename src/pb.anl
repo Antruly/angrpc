@@ -281,7 +281,8 @@
     (let ok2 (vec.append_u32_6 h (call hi32 pv) (cast wrap u32 off) (cast wrap u32 len)
                 flags (call lo32 chv) (call hi32 chv)))
     (drop ok1) (drop ok2)
-    (call vec.set_u32 h (const u64 3) (cast wrap u32 (add ri (const u64 1))))
+    (let sok (vec.set_u32 h (const u64 3) (cast wrap u32 (add ri (const u64 1)))))
+    (drop sok)
     (return ri))
 
   ;; ------------------------------------------------------------------
@@ -844,8 +845,9 @@
             (let eid (call pb_schema_field_enum_id schema fidx))
             (if (not (call pb_schema_enum_has_value schema eid env))
               (do
+                (let upin (if (eq pin (const i64 0)) (call pb_ensure_pin h s) pin))
                 (let uri (call pb_append_record h fno32 (call pb_wire_varint) (const u32 0)
-                                               (const u64 0) pin tag_start
+                                               (const u64 0) upin tag_start
                                                (sub (get vr pos) tag_start) (const u32 2) (const i64 0)))
                 (drop uri)
                 (return (make pb_dec_res (field code (call pb_ok)) (field pos (get vr pos)))))

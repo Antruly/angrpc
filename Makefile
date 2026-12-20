@@ -1,0 +1,90 @@
+ANLANGC ?= /home/zwy/projects/wsrpc-refs/toolchain/anlangc
+ANLANG_STD ?= /home/zwy/projects/wsrpc-refs/toolchain/std
+ANLANG_CLANG ?= $(CURDIR)/scripts/clang_o3.sh
+ANLANG_RT ?= /home/zwy/projects/AnLangCode/build/libanlangrt.a
+PROTOBUF_DIR ?= /home/zwy/projects/wsrpc-refs/protobuf
+PROTOC ?= $(PROTOBUF_DIR)/usr/bin/protoc
+PROTO_LIB := $(PROTOBUF_DIR)/usr/lib/x86_64-linux-gnu
+PROTO_PY := $(PROTOBUF_DIR)/usr/lib/python3/dist-packages
+CC ?= clang
+CXX ?= clang++
+PYTHON ?= /usr/bin/python3.12
+
+export ANLANG_INCLUDE_PATH := $(ANLANG_STD)
+export ANLANG_CLANG
+
+BUILD := build
+JOBS ?= 2
+
+.PHONY: all prepare build build-baseline schemas pb-oracle build-bench check fmt test pb-test grpc-test logic-test bench clean
+
+all: build
+
+prepare:
+	@mkdir -p $(BUILD)
+	@if [ ! -f $(BUILD)/libanlangrt.a ] && [ -f "$(ANLANG_RT)" ]; then cp "$(ANLANG_RT)" $(BUILD)/libanlangrt.a; fi
+
+build: prepare
+	$(ANLANGC) build --cpu native src/main.anl -o $(BUILD)/angrpc
+	$(ANLANGC) build --cpu native tests/logic_test.anl -o $(BUILD)/logic_test
+	$(ANLANGC) build --cpu native tests/logic_pb_test.anl -o $(BUILD)/logic_pb_test
+	$(ANLANGC) build --cpu native tests/pb_driver.anl -o $(BUILD)/pb_driver
+	$(ANLANGC) build --cpu native tests/grpc_driver.anl -o $(BUILD)/grpc_driver
+
+build-baseline: prepare
+	$(ANLANGC) build --cpu baseline src/main.anl -o $(BUILD)/angrpc_baseline
+	$(ANLANGC) build --cpu baseline tests/bench/bench_angrpc.anl -o $(BUILD)/bench_angrpc_baseline
+
+schemas: prepare
+	@mkdir -p $(BUILD)/schemas $(BUILD)/cpp
+	@for p in tests/proto/*.proto; do \
+	  n=$$(basename $$p .proto); \
+	  LD_LIBRARY_PATH=$(PROTO_LIB):$$LD_LIBRARY_PATH $(PROTOC) -Itests/proto --include_imports \
+	    --descriptor_set_out=$(BUILD)/schemas/$$n.pb $$p || exit 1; \
+	  LD_LIBRARY_PATH=$(PROTO_LIB):$$LD_LIBRARY_PATH $(PROTOC) -Itests/proto \
+	    --cpp_out=$(BUILD)/cpp $$p || exit 1; \
+	done
+
+pb-oracle: schemas
+	$(CXX) -O2 -std=c++17 -I$(PROTOBUF_DIR)/usr/include -I$(BUILD)/cpp \
+	  tests/cpp/pb_oracle.cpp $(BUILD)/cpp/benchmark.pb.cc \
+	  $(BUILD)/cpp/complex.pb.cc $(BUILD)/cpp/proto2.pb.cc \
+	  -L$(PROTO_LIB) -lprotobuf -lz -lpthread -o $(BUILD)/pb_oracle
+
+build-bench: schemas prepare
+	$(CXX) -O3 -march=native -std=c++17 -I$(PROTOBUF_DIR)/usr/include -I$(BUILD)/cpp \
+	  tests/bench/bench_pb.cpp $(BUILD)/cpp/benchmark.pb.cc $(BUILD)/cpp/complex.pb.cc \
+	  -L$(PROTO_LIB) -lprotobuf -lz -lpthread -o $(BUILD)/bench_pb
+	$(ANLANGC) build --cpu native tests/bench/bench_angrpc.anl -o $(BUILD)/bench_angrpc
+	$(ANLANGC) build --cpu baseline tests/bench/bench_angrpc.anl -o $(BUILD)/bench_angrpc_baseline
+
+check:
+	$(ANLANGC) check src/main.anl
+	$(ANLANGC) check tests/logic_test.anl
+	$(ANLANGC) check tests/logic_pb_test.anl
+	$(ANLANGC) check tests/pb_driver.anl
+	$(ANLANGC) check tests/grpc_driver.anl
+	$(ANLANGC) check tests/bench/bench_angrpc.anl
+
+fmt: prepare
+	@for f in src/*.anl tests/*.anl tests/bench/*.anl; do \
+	  $(ANLANGC) fmt "$$f" "$(BUILD)/fmt_$$(basename $$f)" || exit 1; \
+	done
+
+logic-test: build
+	ulimit -v 4194304; ./$(BUILD)/logic_test
+	ulimit -v 4194304; ./$(BUILD)/logic_pb_test
+
+pb-test: build schemas
+	ulimit -v 4194304; $(PYTHON) tests/pb_test.py
+
+grpc-test: build schemas
+	ulimit -v 4194304; $(PYTHON) tests/grpc_test.py
+
+test: logic-test pb-test grpc-test
+
+bench: build build-bench
+	ulimit -v 4194304; $(PYTHON) tests/bench/run_bench.py
+
+clean:
+	rm -rf $(BUILD)
