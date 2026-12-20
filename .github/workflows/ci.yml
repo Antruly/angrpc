@@ -80,7 +80,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install --no-install-recommends -y \
-            clang build-essential binutils python3 zlib1g-dev
+            clang build-essential binutils python3 protobuf-compiler zlib1g-dev
       - name: Build anlangc
         run: make -C compiler -j2 CC=clang
       - name: Check and build angrpc
@@ -88,7 +88,8 @@ jobs:
           make -C angrpc-src -j2 CC=clang CXX=clang++ \
             ANLANGC="$GITHUB_WORKSPACE/compiler/build/anlangc" \
             ANLANG_STD="$GITHUB_WORKSPACE/compiler/anlang/lib/std" \
-            check build
+            PROTOC=/usr/bin/protoc \
+            check build schemas
       - name: AnLang logic tests
         run: |
           cd angrpc-src
@@ -125,11 +126,17 @@ jobs:
       - name: Create protobuf reference shim
         run: |
           shim="$PWD/proto-shim/usr"
-          mkdir -p "$shim/bin" "$shim/lib"
-          ln -s /usr/bin/protoc "$shim/bin/protoc"
-          ln -s /usr/include "$shim/include"
-          ln -s /usr/lib/x86_64-linux-gnu "$shim/lib/x86_64-linux-gnu"
-          ln -s /usr/lib/python3/dist-packages "$shim/lib/python3/dist-packages"
+          rm -rf "$PWD/proto-shim"
+          mkdir -p "$shim/bin" "$shim/lib" "$shim/lib/python3"
+          ln -sf /usr/bin/protoc "$shim/bin/protoc"
+          ln -sfn /usr/include "$shim/include"
+          [ -d /usr/lib/x86_64-linux-gnu ] && \
+            ln -sfn /usr/lib/x86_64-linux-gnu "$shim/lib/x86_64-linux-gnu"
+          if [ -d /usr/lib/python3/dist-packages ]; then
+            ln -sfn /usr/lib/python3/dist-packages "$shim/lib/python3/dist-packages"
+          else
+            echo "warning: /usr/lib/python3/dist-packages not found" >&2
+          fi
       - name: Build anlangc and angrpc
         run: |
           make -C compiler -j2 CC=clang
@@ -171,11 +178,17 @@ jobs:
       - name: Create protobuf reference shim
         run: |
           shim="$PWD/proto-shim/usr"
-          mkdir -p "$shim/bin" "$shim/lib"
-          ln -s /usr/bin/protoc "$shim/bin/protoc"
-          ln -s /usr/include "$shim/include"
-          ln -s /usr/lib/x86_64-linux-gnu "$shim/lib/x86_64-linux-gnu"
-          ln -s /usr/lib/python3/dist-packages "$shim/lib/python3/dist-packages"
+          rm -rf "$PWD/proto-shim"
+          mkdir -p "$shim/bin" "$shim/lib" "$shim/lib/python3"
+          ln -sf /usr/bin/protoc "$shim/bin/protoc"
+          ln -sfn /usr/include "$shim/include"
+          [ -d /usr/lib/x86_64-linux-gnu ] && \
+            ln -sfn /usr/lib/x86_64-linux-gnu "$shim/lib/x86_64-linux-gnu"
+          if [ -d /usr/lib/python3/dist-packages ]; then
+            ln -sfn /usr/lib/python3/dist-packages "$shim/lib/python3/dist-packages"
+          else
+            echo "warning: /usr/lib/python3/dist-packages not found" >&2
+          fi
       - name: Build and run benchmark
         run: |
           make -C compiler -j2 CC=clang

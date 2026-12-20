@@ -71,7 +71,7 @@ fmt: prepare
 	  $(ANLANGC) fmt "$$f" "$(BUILD)/fmt_$$(basename $$f)" || exit 1; \
 	done
 
-logic-test: build
+logic-test: build schemas
 	ulimit -S -v 4194304 2>/dev/null || true; timeout 30 ./$(BUILD)/logic_test
 	ulimit -S -v 4194304 2>/dev/null || true; timeout 30 ./$(BUILD)/logic_pb_test
 
