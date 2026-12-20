@@ -90,11 +90,12 @@ Coverage includes:
 Command: `make check build schemas && ulimit -v 1572864; timeout 180 /usr/bin/python3.12 tests/pb_test.py`
 
 Observed summary (valid/invalid counts are stable; `exact_enc` and
-`lenient_enc` can drift slightly between runs because C++ libprotobuf map
-serialization order is not fixed):
+`lenient_enc` drift slightly between runs — observed 1324–1342 and 275–287
+over consecutive runs — because C++ libprotobuf map serialization order is
+not fixed; `mismatches=0` on every run):
 
 ```text
-pb_test: cases=5225 valid=1913 invalid=3283 semantic=1913 exact_enc=1342 lenient_enc=275 mismatches=0
+pb_test: cases=5225 valid=1913 invalid=3283 semantic=1913 exact_enc=1324 lenient_enc=287 mismatches=0
 ```
 
 `logic_pb_test` and `logic_test` pass with `ok`. The exact distribution above
