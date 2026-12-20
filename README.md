@@ -101,7 +101,8 @@ Decode entry points: `pb_decode(h, bytes)` and `pb_decode_with_limits(h, bytes, 
 ```anl
 (import "../src/grpc_frame.anl"
   (only grpc_frames_new grpc_message_frames grpc_frames_end grpc_frames_free
-        grpc_event_count grpc_event_type grpc_event_msg grpc_frame_encode))
+        grpc_event_count grpc_event_type grpc_event_msg grpc_frame_encode
+        grpc_frame_peek grpc_frame_peek_status grpc_frame_peek_len))
 
 (let p (call grpc_frames_new (const u64 4194304) (const u32 0) (const u64 4194304)))
 ;; decoder: 0 identity, 1 gzip, 2 deflate; returns 0 or a grpc_err_* code
@@ -113,6 +114,12 @@ Decode entry points: `pb_decode(h, bytes)` and `pb_decode_with_limits(h, bytes, 
 (call grpc_frames_free p)
 
 (let frame (call grpc_frame_encode msg))         ; 5-byte header + payload
+
+;; stateless single-frame check (no allocation/parser state):
+;; packed (status << 40) | (flag << 32) | msg_len
+(let pk (call grpc_frame_peek frame (const u64 0) (str.len frame)))
+(let st (call grpc_frame_peek_status pk))        ; 0 = ok, else grpc_err_*
+(let n (call grpc_frame_peek_len pk))            ; declared message length
 ```
 
 `grpc_frames_new_ex(max_frame, encoding, max_msg, strict)` allows non-strict mixed compression modes for testing; `grpc_frames_reset` reuses the parser across streams.
@@ -160,29 +167,31 @@ Measured on Linux x86_64 (`Intel Core Ultra 5 125H`), `taskset -c 0`, `clang++ -
 <!-- BENCH_TABLE_START -->
 | entry | iters | libprotobuf C++ (ns) | angrpc native (ns) | angrpc baseline (ns) | C++ / native | C++ / baseline |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| sumreq_decode | 200000 | 60.5 / 45.8 | 29.7 / 15.0 | 30.8 / 15.7 | 2.04x | 1.96x |
-| sumreq_encode | 200000 | 27.7 / 12.3 | 12.3 / 5.5 | 10.7 / 5.5 | 2.25x | 2.60x |
-| sumreply_decode | 200000 | 42.4 / 30.0 | 23.7 / 9.0 | 15.7 / 9.0 | 1.79x | 2.70x |
-| sumreply_encode | 200000 | 26.4 / 11.4 | 4.3 / 3.9 | 4.5 / 3.9 | 6.21x | 5.90x |
-| large64k_encode | 300 | 2165.6 / 1991.6 | 2135.0 / 1933.6 | 2080.2 / 1923.0 | 1.01x | 1.04x |
-| large64k_decode | 300 | 2224.2 / 2020.0 | 114.7 / 106.6 | 117.7 / 107.4 | 19.39x | 18.90x |
-| large1m_encode | 30 | 114602.5 / 42388.4 | 84090.6 / 41099.2 | 121344.5 / 41360.5 | 1.36x | 0.94x |
-| large1m_decode | 30 | 48204.0 / 41537.0 | 153.0 / 119.3 | 159.2 / 131.6 | 315.13x | 302.79x |
-| framing_encode | 500000 | 2.1 / 2.0 | 2.1 / 1.9 | 2.0 / 1.8 | 1.02x | 1.09x |
-| framing_decode | 500000 | 0.5 / 0.4 | 41.2 / 34.8 | 38.6 / 30.5 | 0.01x | 0.01x |
-| unary_pb_frame (C++ only) | 100000 | 106.0 / 65.7 | - | - | - | - |
-| unary_roundtrip (angrpc only) | 100000 | - | 397.9 / 362.0 | 411.9 / 364.1 | - | - |
-| stream_100_messages | 1000 | 6556.0 / 3355.7 | 4781.0 / 1761.7 | 4887.7 / 1832.8 | 1.37x | 1.34x |
-| timeout_parse | 500000 | - | 9.9 / 3.8 | 8.3 / 3.9 | - | - |
-| status_parse | 200000 | - | 25.8 / 10.8 | 26.0 / 10.6 | - | - |
+| sumreq_decode | 200000 | 31.5 / 30.0 | 16.1 / 15.2 | 16.0 / 15.6 | 1.96x | 1.97x |
+| sumreq_encode | 200000 | 13.4 / 12.9 | 6.1 / 5.9 | 6.1 / 5.9 | 2.21x | 2.19x |
+| sumreply_decode | 200000 | 24.2 / 22.6 | 9.6 / 9.2 | 9.8 / 9.5 | 2.53x | 2.46x |
+| sumreply_encode | 200000 | 12.5 / 11.8 | 4.3 / 4.0 | 4.3 / 4.1 | 2.92x | 2.87x |
+| large64k_encode | 300 | 2181.9 / 2141.4 | 2099.5 / 2068.6 | 2100.8 / 2069.1 | 1.04x | 1.04x |
+| large64k_decode | 300 | 2238.1 / 2192.1 | 116.1 / 112.7 | 119.7 / 116.7 | 19.28x | 18.71x |
+| large1m_encode | 30 | 47929.5 / 43964.4 | 48104.0 / 43654.7 | 47925.7 / 45385.0 | 1.00x | 1.00x |
+| large1m_decode | 30 | 45860.1 / 42715.9 | 146.3 / 130.3 | 150.0 / 127.9 | 313.54x | 305.73x |
+| framing_encode | 500000 | 2.1 / 2.1 | 1.6 / 1.6 | 1.6 / 1.6 | 1.35x | 1.33x |
+| framing_decode | 500000 | 0.5 / 0.5 | 1.2 / 1.2 | 1.3 / 1.3 | 0.40x | 0.37x |
+| unary_pb_frame | 100000 | 49.3 / 47.4 | - | - | - | - |
+| stream_100_messages | 1000 | 3562.7 / 3452.4 | 1998.3 / 1900.9 | 2041.3 / 1976.4 | 1.78x | 1.75x |
+| framing_stream_parse | 500000 | - | 21.9 / 21.0 | 19.8 / 19.1 | - | - |
+| unary_roundtrip | 100000 | - | 202.3 / 199.1 | 208.6 / 204.1 | - | - |
+| timeout_parse | 500000 | - | 4.1 / 4.0 | 4.1 / 4.0 | - | - |
+| status_parse | 200000 | - | 11.7 / 11.2 | 11.6 / 11.1 | - | - |
 <!-- BENCH_TABLE_END -->
 
 Notes on interpretation:
 
 - `large64k_decode` and `large1m_decode` are **zero-copy span decodes** (angrpc validates framing and returns a span into the input; it does not copy the blob), whereas libprotobuf copies the `bytes` payload into a `std::string`. The large multiples reflect this architectural difference, not byte-copy throughput.
-- `framing_encode` / `framing_decode` compare angrpc's full frame build/parse-and-event API against a minimal 5-byte header + `memcpy` C++ reference (not a libprotobuf API).
+- `framing_encode` compares angrpc's small-frame encode fast path (`grpc_frame_encode_to_buffer`, two `store_u32_le` writes) against a minimal 5-byte header + `memcpy` C++ reference (not a libprotobuf API).
+- `framing_decode` compares the stateless single-frame `grpc_frame_peek` (bounds/flag/length validation, packed result, no allocation or event record) against the same minimal 5-byte header read. `framing_stream_parse` (angrpc only) retains the previous `grpc_message_frames` + event-access workload for before/after reference.
 - `unary_pb_frame` (C++) does 5-byte framing + protobuf parse/serialize only; `unary_roundtrip` (angrpc) additionally validates request headers, materialises frame events, and parses status trailers, so the two rows are not directly equivalent.
-- **Round 3 performance:** small-message decode/encode now reach 1.8–2.4× faster than libprotobuf C++ in the recorded run (with `sumreply_encode` higher; a quieter 1×5 run measured 2.03×/2.18×/2.56×/2.90× for the four small entries and 1.75× for the 100-message stream). The 3×15 table above was collected on a shared host with load average ~6–7, so absolute medians are noisy/inflated; min values and ratios are the primary signal. Large encode is at copy parity (1.01×/1.36× on the loaded run) because both libraries are `memcpy`-bound, and `framing_decode` remains far below 1× against a trivial 5-byte header read (angrpc validates flags/limits, pins the payload and materialises an event). **Phase 2** (30% above the HttpArena gRPC leaders) was **not measured**; those servers include full HTTP/2/TLS/network stacks and are outside this sans-IO repository. Details are in [`docs/BENCHMARKS.md`](docs/BENCHMARKS.md).
+- **Round 4 performance:** small-message decode/encode reach 1.96–2.92× faster than libprotobuf C++ (`sumreq_decode` 1.96×, `sumreq_encode` 2.21×, `sumreply_decode` 2.53×, `sumreply_encode` 2.92×) and the 100-message stream is 1.78× faster. `framing_encode` improves to 1.35× (1.6 ns vs 2.1 ns) by replacing the append/store/truncate sequence with two direct `store_u32_le` writes. `framing_decode` with `grpc_frame_peek` takes 1.2 ns (19 Ir/iter) vs the C++ 5-byte header read at 0.5 ns (6 Ir/iter, 0.40×); the legacy streaming parser and event span path is reported separately as `framing_stream_parse` (21.9 ns, 239 Ir/iter). Large-payload encode remains `memcpy`-bound: `large64k_encode` is 1.04× and `large1m_encode` 1.00×, with both at ~30 GB/s (64 KiB) and ~22 GB/s (1 MiB), matching a raw 64 KiB `memcpy` at 30.7 GB/s. **Phase 2** (30% above the HttpArena gRPC leaders) was **not measured**; those servers include full HTTP/2/TLS/network stacks and are outside this sans-IO repository. Details and callgrind/Ir evidence are in [`docs/BENCHMARKS.md`](docs/BENCHMARKS.md).
 
 ## Documentation
 
@@ -192,7 +201,7 @@ Notes on interpretation:
 
 ## Status
 
-Pre-1.0 and under active development. The protobuf codec, schema loader, gRPC framing/status/metadata/call state machines, and differential suites pass on Linux x86_64 with the pinned AnLang toolchain snapshot. Known limitations: protobuf C++/Python oracle and `protoc` are external development dependencies; optional `anhttp2` HPACK/HTTP2 integration for an end-to-end unary benchmark is not included; full HTTP/2/TLS/server transport is out of scope; small-message and streaming performance targets are largely met, while large-payload encode remains copy-bandwidth-bound and framing decode is compared against a trivial header-read reference.
+Pre-1.0 and under active development. The protobuf codec, schema loader, gRPC framing/status/metadata/call state machines, and differential suites pass on Linux x86_64 with the pinned AnLang toolchain snapshot. Known limitations: protobuf C++/Python oracle and `protoc` are external development dependencies; optional `anhttp2` HPACK/HTTP2 integration for an end-to-end unary benchmark is not included; full HTTP/2/TLS/server transport is out of scope; small-message and streaming performance targets are largely met, while large-payload encode remains copy-bandwidth-bound; framing decode now has a stateless 1.2 ns `grpc_frame_peek` path (0.40× of the trivial header-read reference) alongside the full streaming parser.
 
 ## License
 

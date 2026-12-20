@@ -9,6 +9,10 @@ Entries are generated from conventional commit subjects.
 
 ### Added
 
+- `grpc_frame_peek` stateless single-frame fast path with packed
+  status/flag/length result and `grpc_frame_peek_status`,
+  `grpc_frame_peek_flag`, `grpc_frame_peek_len` accessors; logic tests cover
+  valid, truncated, bad-flag, bounds and offset cases.
 - Repository rules and documentation aligned with the AnLang repositories:
   `README.md` / `README.zh-CN.md`, `CONTRIBUTING.md`, `CODE_OF_CONDUCT.md`,
   `SECURITY.md`, `GOVERNANCE.md`, `DISCLAIMER.md`, `AGENTS.md`,
@@ -30,6 +34,13 @@ Entries are generated from conventional commit subjects.
 
 ### Changed
 
+- Performance (Round 4): `grpc_frame_encode_to_buffer` writes exact 7-byte
+  small frames with two `store_u32_le` calls (1.35x vs C++ minimal
+  reference); `grpc_frame_peek` provides a 19 Ir/op, 1.2 ns stateless
+  single-frame parse (legacy streaming parser retained and benchmarked as
+  `framing_stream_parse`); small-message and streaming performance unchanged;
+  Round 4 benchmark tables and callgrind/Ir evidence added to
+  `docs/BENCHMARKS.md`.
 - Performance (Round 3): compiled schema field metadata and message fast-path
   flags; handle-cached field plans and compact records for proto3 32-bit scalar
   messages; inlined scalar decode/encode fast paths and cached encoded size for

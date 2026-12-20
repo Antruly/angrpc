@@ -95,7 +95,7 @@ over consecutive runs — because C++ libprotobuf map serialization order is
 not fixed; `mismatches=0` on every run):
 
 ```text
-pb_test: cases=5225 valid=1913 invalid=3283 semantic=1913 exact_enc=1329 lenient_enc=295 mismatches=0
+pb_test: cases=5225 valid=1913 invalid=3283 semantic=1913 exact_enc=1323 lenient_enc=283 mismatches=0
 ```
 
 `logic_pb_test` and `logic_test` pass with `ok`. The exact distribution above
