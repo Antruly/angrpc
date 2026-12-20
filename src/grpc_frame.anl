@@ -621,6 +621,64 @@
     (let len (cast wrap u64 (call gf_event_get h i (const u64 8))))
     (return (str.slice (str.pinned pin) off len)))
 
+  ;; Stateless single-frame fast path
+  ;;
+  ;; Packed u64 result layout:
+  ;;   bits  0..31 : declared message length (u32, big-endian in the frame)
+  ;;   bits 32..39 : compressed flag byte (0 or 1 on success)
+  ;;   bits 40..63 : status (grpc_err_*; 0 on success)
+  ;; Validates the first frame header at buf[off:off+len] and that the full
+  ;; declared payload is present. No allocation, no parser state.
+
+  (fn grpc_frame_peek
+    (inline)
+    (doc "Stateless single-frame header/payload check; returns packed status/flag/len.")
+    (params (buf string) (off u64) (len u64))
+    (ret u64)
+    (effects)
+    (let total (str.len buf))
+    (if (or (gt off total) (gt len (sub total off)))
+      (do (return (shl (cast wrap u64 (call grpc_err_arg)) (const u64 40))))
+      (do))
+    (if (lt len (const u64 5))
+      (do (return (shl (cast wrap u64 (call grpc_err_truncated)) (const u64 40))))
+      (do))
+    (let flag (cast wrap u32 (str.byte_at buf off)))
+    (if (gt flag (const u32 1))
+      (do (return (shl (cast wrap u64 (call grpc_err_flag)) (const u64 40))))
+      (do))
+    (let hle (str.load_u32_le buf (add off (const u64 1))))
+    (let ha (bor (shl (band hle (const u32 255)) (const u32 24))
+                 (shl (band hle (const u32 65280)) (const u32 8))))
+    (let hb (bor (shr (band hle (const u32 16711680)) (const u32 8))
+                 (shr (band hle (const u32 4278190080)) (const u32 24))))
+    (let mlen (bor ha hb))
+    (if (gt (cast wrap u64 mlen) (sub len (const u64 5)))
+      (do (return (shl (cast wrap u64 (call grpc_err_truncated)) (const u64 40))))
+      (do))
+    (return (bor (shl (cast wrap u64 flag) (const u64 32)) (cast wrap u64 mlen))))
+
+  (fn grpc_frame_peek_status
+    (inline)
+    (params (packed u64))
+    (ret i64)
+    (effects)
+    (return (cast wrap i64 (shr packed (const u64 40)))))
+
+  (fn grpc_frame_peek_flag
+    (inline)
+    (params (packed u64))
+    (ret u32)
+    (effects)
+    (return (cast wrap u32 (band (shr packed (const u64 32)) (const u64 255)))))
+
+  (fn grpc_frame_peek_len
+    (inline)
+    (params (packed u64))
+    (ret u64)
+    (effects)
+    (return (band packed (const u64 4294967295))))
+
   ;; Low-level flag/encoding payload codec
 
   (fn grpc_frame_build

@@ -14,7 +14,7 @@
           pb_type_sfixed32 pb_wire_varint pb_wire_len
           grpc_err_flag grpc_err_compress_flag grpc_err_frame_size
           grpc_err_message_size grpc_err_truncated grpc_err_missing_te
-          grpc_err_pseudo grpc_err_meta_base64))
+          grpc_err_pseudo grpc_err_meta_base64 grpc_err_arg))
   (import "../src/wire.anl"
     (only w_varint_get w_varint_size w_varint_put w_zigzag32_encode
           w_zigzag32_decode w_zigzag64_encode w_zigzag64_decode
@@ -38,7 +38,9 @@
           grpc_message_frames grpc_event_count grpc_event_type
           grpc_event_code grpc_event_seq grpc_event_compressed
           grpc_event_msg grpc_event_len grpc_frame_encode
-          grpc_frame_encode_compressed grpc_events_clear))
+          grpc_frame_encode_compressed grpc_frame_peek
+          grpc_frame_peek_status grpc_frame_peek_flag
+          grpc_frame_peek_len grpc_events_clear))
   (import "../src/grpc_call.anl"
     (only grpc_call_new grpc_call_new_typed grpc_call_free grpc_call_reset
           grpc_call_state grpc_call_failed grpc_call_http_status
@@ -188,6 +190,44 @@
     (call assert_eq_string (call grpc_event_msg fh (const u64 1)) "hello")
     (call assert_eq_i64 (call grpc_frames_end fh) (const i64 0))
     (call grpc_frames_free fh)
+    (println "g-frame-peek")
+    ;; Stateless single-frame peek: packed status/flag/len without allocation.
+    (let pk (call grpc_frame_peek frame (const u64 0) (str.len frame)))
+    (call assert_eq_i64 (call grpc_frame_peek_status pk) (const i64 0))
+    (call assert_eq_u32 (call grpc_frame_peek_flag pk) (const u32 0))
+    (call assert_eq_u64 (call grpc_frame_peek_len pk) (const u64 5))
+    ;; trailing bytes after the first frame are allowed; exact slice works too
+    (let pk3 (call grpc_frame_peek frame (const u64 0) (const u64 7)))
+    (call assert_eq_i64 (call grpc_frame_peek_status pk3) (const i64 7))
+    (let pk4 (call grpc_frame_peek frame (const u64 0) (const u64 4)))
+    (call assert_eq_i64 (call grpc_frame_peek_status pk4) (const i64 7))
+    (let pk5 (call grpc_frame_peek frame (const u64 11) (const u64 0)))
+    (call assert_eq_i64 (call grpc_frame_peek_status pk5) (const i64 21))
+    (let pk6 (call grpc_frame_peek frame (const u64 8) (const u64 3)))
+    (call assert_eq_i64 (call grpc_frame_peek_status pk6) (const i64 21))
+    (let badpf (call bytes_hex "0200000000"))
+    (let pk7 (call grpc_frame_peek badpf (const u64 0) (const u64 5)))
+    (call assert_eq_i64 (call grpc_frame_peek_status pk7) (call grpc_err_flag))
+    (call assert_eq_i64 (call grpc_frame_peek_status
+                          (call grpc_frame_peek badpf (const u64 0) (const u64 4)))
+                        (call grpc_err_truncated))
+    ;; Empty-message frame with nonzero declared length is truncated.
+    (let shortp (call bytes_hex "00000000056865"))
+    (call assert_eq_i64 (call grpc_frame_peek_status
+                          (call grpc_frame_peek shortp (const u64 0) (str.len shortp)))
+                        (call grpc_err_truncated))
+    ;; Compressed flag is preserved by the peek result.
+    (let cpf (call bytes_hex "0100000002aabb"))
+    (let pk8 (call grpc_frame_peek cpf (const u64 0) (str.len cpf)))
+    (call assert_eq_i64 (call grpc_frame_peek_status pk8) (const i64 0))
+    (call assert_eq_u32 (call grpc_frame_peek_flag pk8) (const u32 1))
+    (call assert_eq_u64 (call grpc_frame_peek_len pk8) (const u64 2))
+    ;; Zero-length frame at a nonzero offset.
+    (let zf (call grpc_frame_encode ""))
+    (let both (str.concat "xxxx" zf))
+    (let pk9 (call grpc_frame_peek both (const u64 4) (const u64 5)))
+    (call assert_eq_i64 (call grpc_frame_peek_status pk9) (const i64 0))
+    (call assert_eq_u64 (call grpc_frame_peek_len pk9) (const u64 0))
     (println "g-gz")
     ;; compressed frame roundtrip
     (let gz (call grpc_frame_encode_compressed "hello" (const u32 1)))

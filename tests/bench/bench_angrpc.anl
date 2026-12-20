@@ -14,7 +14,8 @@
   (import "../../src/grpc_frame.anl"
     (only grpc_frames_new grpc_frames_free grpc_frames_reset
           grpc_message_frames grpc_event_count grpc_event_msg
-          grpc_frame_encode grpc_frame_encode_to_buffer))
+          grpc_frame_encode grpc_frame_encode_to_buffer
+          grpc_frame_peek))
   (import "../../src/grpc_headers.anl"
     (only grpc_request_headers_validate))
 
@@ -233,6 +234,7 @@
       (let ret (call grpc_message_frames p frame (const u64 0) (str.len frame)))
       (set chk (bxor chk (add (cast wrap u64 ret) (call grpc_event_count p))))
       (set i (add i (const u64 1)))))
+    ;; Streaming parser path retained as a separate diagnostic entry.
     (let t2 (call bench_now))
     (set i (const u64 0))
     (while (lt i iters) (do
@@ -241,7 +243,17 @@
       (set chk (bxor chk (add (add (cast wrap u64 ret2) (call grpc_event_count p)) (str.len msg))))
       (set i (add i (const u64 1)))))
     (let t3 (call bench_now))
-    (call report "framing_decode" iters (sub t3 t2))
+    (call report "framing_stream_parse" iters (sub t3 t2))
+    ;; Stateless single-frame header peek (grpc_frame_peek): no parser state,
+    ;; no event allocation; packed status/flag/msg_len in one u64.
+    (set i (const u64 0))
+    (while (lt i iters) (do
+      (let fb (cast wrap u64 (str.byte_at frame (const u64 5))))
+      (let pk (call grpc_frame_peek frame (const u64 0) (str.len frame)))
+      (set chk (bxor chk (add pk fb)))
+      (set i (add i (const u64 1)))))
+    (let t4 (call bench_now))
+    (call report "framing_decode" iters (sub t4 t3))
     (print chk)
     (println "")
     (bytes.free hb)
