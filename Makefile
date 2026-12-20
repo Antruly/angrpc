@@ -72,14 +72,14 @@ fmt: prepare
 	done
 
 logic-test: build
-	ulimit -S -v 4194304 2>/dev/null || true; ./$(BUILD)/logic_test
-	ulimit -S -v 4194304 2>/dev/null || true; ./$(BUILD)/logic_pb_test
+	ulimit -S -v 4194304 2>/dev/null || true; timeout 30 ./$(BUILD)/logic_test
+	ulimit -S -v 4194304 2>/dev/null || true; timeout 30 ./$(BUILD)/logic_pb_test
 
 pb-test: build schemas
-	ulimit -S -v 4194304 2>/dev/null || true; $(PYTHON) tests/pb_test.py
+	ulimit -S -v 4194304 2>/dev/null || true; timeout 180 $(PYTHON) tests/pb_test.py
 
 grpc-test: build schemas
-	ulimit -S -v 4194304 2>/dev/null || true; $(PYTHON) tests/grpc_test.py
+	ulimit -S -v 4194304 2>/dev/null || true; timeout 180 $(PYTHON) tests/grpc_test.py
 
 test: logic-test pb-test grpc-test
 
