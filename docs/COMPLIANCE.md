@@ -75,11 +75,13 @@ Coverage includes:
 - large payloads up to 1 MiB: 64 KiB and 1 MiB `bytes` blobs (byte-exact
   encode/decode) and a ~917 KiB valid UTF-8 `string`;
 - invalid UTF-8 in `string` fields, truncated varints/fixed32/fixed64/lengths,
-  >10-byte varints and 10th-byte overflow, field number 0, wire types 6/7,
+  >10-byte varints and 10th-byte overflow, field number 0, field number above 2^29-1, wire types 6/7,
   length exceeding the parent message, dangling/mismatched group ends;
 - unknown fields of every wire type (varint, fixed64, length-delimited,
   fixed32, start/end group) preserved in order and re-emitted after known
-  fields; reserved field number 19000 accepted as an unknown field;
+  fields; reserved field number 19000 and the maximum valid field number
+  2^29-1 accepted as unknown fields, while field number 0 and field numbers
+  above 2^29-1 are rejected;
 - proto2 required-field enforcement, defaults, groups, packed/unpacked forms,
   and unknown enum values (preserved as unknown fields for closed proto2 enums).
 
@@ -92,7 +94,7 @@ Observed summary (valid/invalid counts are stable; `exact_enc` and
 serialization order is not fixed):
 
 ```text
-pb_test: cases=5223 valid=1912 invalid=3282 semantic=1912 exact_enc=1320 lenient_enc=288 mismatches=0
+pb_test: cases=5225 valid=1913 invalid=3283 semantic=1913 exact_enc=1342 lenient_enc=275 mismatches=0
 ```
 
 `logic_pb_test` and `logic_test` pass with `ok`. The exact distribution above

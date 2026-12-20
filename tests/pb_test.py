@@ -646,6 +646,8 @@ def main() -> int:
     # unknown reserved field number 19000 varint
     tag = (19000 << 3) | 0
     edge.append(uvarint(tag) + b"\x05")
+    # maximum valid field number 2^29-1 as an unknown field
+    edge.append(uvarint((536870911 << 3) | 0) + b"\x05")
     check_schema("complex", "test.Complex", edge, exact=True)
 
     # 4. Invalid wire inputs.
@@ -654,6 +656,7 @@ def main() -> int:
     bad.append(b"\x08" + b"\xff" * 10 + b"\x01")  # varint overflow
     bad.append(b"\x08" + b"\xff" * 9 + b"\x02")   # 10th byte > 1
     bad.append(b"\x00")                       # field number 0
+    bad.append(uvarint((536870912 << 3) | 0) + b"\x05")  # field number above 2^29-1
     bad.append(b"\x0e")                       # wire type 6
     bad.append(b"\x0f")                       # wire type 7
     bad.append(b"\x12\x05\x01")               # length exceeds parent
