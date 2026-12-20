@@ -568,18 +568,18 @@ def main() -> int:
     Complex = factory.GetPrototype(pool.FindMessageTypeByName("test.Complex"))
     cases = []
     # Explicit edge cases: empty, defaults, oneofs, maps, deep nesting.
-    m = Complex(); cases.append(m.SerializeToString())
-    m = Complex(); m.p3opt = 0; cases.append(m.SerializeToString())
-    m = Complex(); m.oi = 0; cases.append(m.SerializeToString())
-    m = Complex(); m.flag = False; cases.append(m.SerializeToString())
-    m = Complex(); m.empty.SetInParent(); cases.append(m.SerializeToString())
-    m = Complex(); m.m[""] = 0; cases.append(m.SerializeToString())
-    m = Complex(); m.os = "x"; m.oi = 7; cases.append(m.SerializeToString())
-    m = Complex(); m.nested.deep.x = 0; m.nested.deep.note = ""; cases.append(m.SerializeToString())
+    m = Complex(); cases.append(m.SerializeToString(deterministic=True))
+    m = Complex(); m.p3opt = 0; cases.append(m.SerializeToString(deterministic=True))
+    m = Complex(); m.oi = 0; cases.append(m.SerializeToString(deterministic=True))
+    m = Complex(); m.flag = False; cases.append(m.SerializeToString(deterministic=True))
+    m = Complex(); m.empty.SetInParent(); cases.append(m.SerializeToString(deterministic=True))
+    m = Complex(); m.m[""] = 0; cases.append(m.SerializeToString(deterministic=True))
+    m = Complex(); m.os = "x"; m.oi = 7; cases.append(m.SerializeToString(deterministic=True))
+    m = Complex(); m.nested.deep.x = 0; m.nested.deep.note = ""; cases.append(m.SerializeToString(deterministic=True))
     for _ in range(500):
         m = Complex()
         fill_message(m, rng)
-        cases.append(m.SerializeToString())
+        cases.append(m.SerializeToString(deterministic=True))
     check_schema("complex", "test.Complex", cases, exact=True, allow_map_order=True)
 
     # Canonical messages with maps cleared: byte-exact against C++.
@@ -587,20 +587,20 @@ def main() -> int:
     for _ in range(150):
         m = Complex(); fill_message(m, rng)
         m.ClearField("m"); m.ClearField("mi")
-        nomap.append(m.SerializeToString())
+        nomap.append(m.SerializeToString(deterministic=True))
     check_schema("complex", "test.Complex", nomap, exact=True)
 
     # 2. Scalars edge cases.
     Scalars = factory.GetPrototype(pool.FindMessageTypeByName("test.Scalars"))
     scases = []
-    s = Scalars(); scases.append(s.SerializeToString())
-    s = Scalars(d=-0.0, f=-0.0); scases.append(s.SerializeToString())
-    s = Scalars(d=float("nan"), f=float("nan")); scases.append(s.SerializeToString())
-    s = Scalars(d=float("inf"), f=float("-inf")); scases.append(s.SerializeToString())
+    s = Scalars(); scases.append(s.SerializeToString(deterministic=True))
+    s = Scalars(d=-0.0, f=-0.0); scases.append(s.SerializeToString(deterministic=True))
+    s = Scalars(d=float("nan"), f=float("nan")); scases.append(s.SerializeToString(deterministic=True))
+    s = Scalars(d=float("inf"), f=float("-inf")); scases.append(s.SerializeToString(deterministic=True))
     s = Scalars(i32=-2**31, i64=-2**63, si32=-2**31, si64=-2**63,
-                u32=2**32 - 1, u64=2**64 - 1, sf32=-2**31, sf64=-2**63); scases.append(s.SerializeToString())
+                u32=2**32 - 1, u64=2**64 - 1, sf32=-2**31, sf64=-2**63); scases.append(s.SerializeToString(deterministic=True))
     for _ in range(200):
-        s = Scalars(); fill_message(s, rng); scases.append(s.SerializeToString())
+        s = Scalars(); fill_message(s, rng); scases.append(s.SerializeToString(deterministic=True))
     check_schema("complex", "test.Scalars", scases, exact=True)
 
     # 3. Explicit wire-level edge cases: packed/unpacked forms, unknown fields,
@@ -670,7 +670,7 @@ def main() -> int:
     # 5. Mutation corpus on generated valid Complex messages.
     base = []
     for _ in range(40):
-        m = Complex(); fill_message(m, rng); base.append(m.SerializeToString())
+        m = Complex(); fill_message(m, rng); base.append(m.SerializeToString(deterministic=True))
     muts = []
     for i in range(3000):
         muts.append(mutate(rng.choice(base), rng))
@@ -680,11 +680,11 @@ def main() -> int:
     pool2, factory2 = load_schema_pool("proto2")
     P2 = factory2.GetPrototype(pool2.FindMessageTypeByName("t2.P2"))
     p2cases = []
-    p = P2(); p.req = 1; p2cases.append(p.SerializeToString())
-    p = P2(); p.req = 0; p.opt = 42; p.s = ""; p.b = b""; p2cases.append(p.SerializeToString())
-    p = P2(); p.req = -1; p.unpacked.extend([1, 2, 3]); p.packed.extend([4, 5, 6]); p2cases.append(p.SerializeToString())
-    p = P2(); p.req = 1; p.grp.gx = 5; p2cases.append(p.SerializeToString())
-    p = P2(); p.req = 1; p.e = 1; p2cases.append(p.SerializeToString())
+    p = P2(); p.req = 1; p2cases.append(p.SerializeToString(deterministic=True))
+    p = P2(); p.req = 0; p.opt = 42; p.s = ""; p.b = b""; p2cases.append(p.SerializeToString(deterministic=True))
+    p = P2(); p.req = -1; p.unpacked.extend([1, 2, 3]); p.packed.extend([4, 5, 6]); p2cases.append(p.SerializeToString(deterministic=True))
+    p = P2(); p.req = 1; p.grp.gx = 5; p2cases.append(p.SerializeToString(deterministic=True))
+    p = P2(); p.req = 1; p.e = 1; p2cases.append(p.SerializeToString(deterministic=True))
     # proto2 packed field encoded unpacked on wire (must still parse)
     p2cases.append(bytes.fromhex("0801100118031804"))
     # proto2 unknown enum value 99 -> unknown field (official behavior)
@@ -702,7 +702,7 @@ def main() -> int:
         if rng.random() < 0.5: p.b = bytes([rng.randrange(256) for _ in range(rng.randrange(4))])
         if rng.random() < 0.5: p.grp.gx = rng.randint(-2**31, 2**31 - 1)
         if rng.random() < 0.5: p.e = rng.choice([0, 1])
-        p2cases.append(p.SerializeToString())
+        p2cases.append(p.SerializeToString(deterministic=True))
     # proto2 mutation corpus
     p2base = [x for x in p2cases[:12]]
     for _ in range(1200):
@@ -718,7 +718,7 @@ def main() -> int:
         for i in range(depth):
             nxt = cur.next; nxt.SetInParent(); cur = nxt
         cur.depth = 1
-        deep_cases.append(root.SerializeToString())
+        deep_cases.append(root.SerializeToString(deterministic=True))
     results = run_driver(generate_schemas(("complex",))["complex"], "test.DeepChain", deep_cases)
     depth_ok = [r["code"] == 0 for r in results]
     # Default max depth is 100: 99 and 100 nested messages accepted, 101+ rejected.
@@ -735,6 +735,18 @@ def main() -> int:
     want_tail = (unk100 + unk101 + unk102 + unk103 + unk104).hex()
     if r["enc"] and not r["enc"].endswith(want_tail):
         STATS["mismatches"].append(("complex", "unknown_enc", r["enc"], want_tail))
+
+    # 9. Large payloads (<=1 MiB) and large valid-UTF-8 strings, byte-exact.
+    InnerLarge = factory.GetPrototype(pool.FindMessageTypeByName("test.Inner"))
+    large_cases = []
+    m = InnerLarge(); m.id = 1; m.label = "large64k"
+    m.blob = bytes(range(256)) * 256
+    large_cases.append(m.SerializeToString(deterministic=True))
+    m = InnerLarge(); m.blob = bytes((i * 31) & 0xFF for i in range(1048576))
+    large_cases.append(m.SerializeToString(deterministic=True))
+    m = InnerLarge(); m.label = "héllo-" * 131072  # ~917 KiB UTF-8 string
+    large_cases.append(m.SerializeToString(deterministic=True))
+    check_schema("complex", "test.Inner", large_cases, exact=True)
 
     print(f"pb_test: cases={STATS['cases']} valid={STATS['valid']} invalid={STATS['invalid']} "
           f"semantic={STATS['semantic']} exact_enc={STATS['exact_enc']} "
