@@ -1,0 +1,30 @@
+// Canonical HttpArena gRPC benchmark service schema.
+syntax = "proto3";
+
+package benchmark;
+
+service BenchmarkService {
+  // Unary: 1 request, 1 reply (unary-grpc / unary-grpc-tls).
+  rpc GetSum (SumRequest) returns (SumReply);
+  // Server streaming used by ghz stream-grpc.
+  rpc StreamSum (StreamRequest) returns (stream SumReply);
+  // Client streaming used by ghz stream-grpc.
+  rpc CollectSum (stream SumRequest) returns (SumReply);
+  // Bidirectional echo stream.
+  rpc EchoSum (stream SumRequest) returns (stream SumReply);
+}
+
+message SumRequest {
+  int32 a = 1;
+  int32 b = 2;
+}
+
+message StreamRequest {
+  int32 a = 1;
+  int32 b = 2;
+  int32 count = 3;
+}
+
+message SumReply {
+  int32 result = 1;
+}

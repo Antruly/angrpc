@@ -1,0 +1,76 @@
+syntax = "proto3";
+
+package test;
+
+enum Color {
+  COLOR_UNSPECIFIED = 0;
+  RED = 1;
+  GREEN = 2;
+  BLUE = 7;
+}
+
+message Empty {}
+
+message Inner {
+  int32 id = 1;
+  string label = 2;
+  repeated int64 nums = 3 [packed = false];
+  bytes blob = 4;
+}
+
+message Scalars {
+  double d = 1;
+  float f = 2;
+  int64 i64 = 3;
+  uint64 u64 = 4;
+  int32 i32 = 5;
+  fixed64 fx64 = 6;
+  fixed32 fx32 = 7;
+  bool b = 8;
+  string s = 9;
+  bytes by = 10;
+  uint32 u32 = 11;
+  Color color = 12;
+  sfixed32 sf32 = 13;
+  sfixed64 sf64 = 14;
+  sint32 si32 = 15;
+  sint64 si64 = 16;
+}
+
+message Complex {
+  message Nested {
+    message Deep {
+      int32 x = 1;
+      string note = 2;
+    }
+    Deep deep = 1;
+  }
+
+  Inner inner = 1;
+  repeated int32 ints = 2;
+  repeated string strs = 3;
+  repeated Inner inners = 4;
+  map<string, int32> m = 5;
+  map<int32, Inner> mi = 6;
+  oneof choice {
+    int32 oi = 7;
+    string os = 8;
+    Inner om = 9;
+  }
+  optional int32 p3opt = 10;
+  repeated double ds = 11;
+  repeated fixed32 fx = 12 [packed = false];
+  Nested nested = 13;
+  bytes raw = 14;
+  Color en = 15;
+  bool flag = 16;
+  repeated Color colors = 17;
+  uint64 big = 18;
+  sint64 sneg = 19;
+  Empty empty = 20;
+}
+
+message DeepChain {
+  int32 depth = 1;
+  DeepChain next = 2;
+}

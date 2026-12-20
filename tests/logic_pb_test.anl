@@ -1,0 +1,196 @@
+(anl 1
+  (module angrpc.tests.logic_pb_test)
+
+  (import "testing.anl"
+    (only assert assert_eq_u32 assert_eq_u64 assert_eq_bool
+          assert_eq_string assert_eq_i64 assert_true assert_false))
+  (import "fs.anl" (only read_file))
+  (import "../src/hex.anl" (only hex_encode hex_decode_or))
+  (import "../src/model.anl"
+    (only pb_err_truncated pb_err_varint_overflow pb_err_wire_type
+          pb_err_field_number pb_err_utf8 pb_err_depth pb_err_size
+          pb_err_group pb_err_required pb_ok
+          pb_type_double pb_type_float pb_type_int32 pb_type_message
+          pb_type_sint32 pb_type_sint64 pb_type_fixed32 pb_type_fixed64
+          pb_type_sfixed32 pb_wire_varint pb_wire_len))
+  (import "../src/wire.anl"
+    (only w_varint_get w_varint_size))
+  (import "../src/float_bits.anl"
+    (only w_f64_to_bits w_f32_to_bits))
+  (import "../src/schema.anl"
+    (only pb_schema_load_checked pb_schema_load pb_schema_free
+          pb_schema_msg_count pb_schema_msg_full_name pb_schema_msg_name
+          pb_schema_find_msg pb_schema_find_field pb_schema_msg_field_count
+          pb_schema_msg_field_start pb_schema_field_number pb_schema_field_name
+          pb_schema_field_type pb_schema_field_is_packed pb_schema_field_is_map
+          pb_schema_field_msg_id pb_schema_field_oneof pb_schema_msg_proto3))
+  (import "../src/pb.anl"
+    (only pb_msg_new pb_msg_free pb_msg_clear pb_decode pb_decode_with_limits
+          pb_encode pb_calc_size pb_field_count pb_field_number pb_field_type
+          pb_field_is_unknown pb_field_u64 pb_field_i64 pb_field_f64
+          pb_field_f32 pb_field_bytes pb_field_string pb_submsg pb_field_find
+          pb_field_span_off pb_field_span_len pb_field_message_id
+          pb_set_u64 pb_set_i64 pb_set_bool pb_set_f64 pb_set_f32
+          pb_set_bytes pb_set_string pb_set_msg pb_add_u64 pb_add_i64
+          pb_add_bool pb_add_f64 pb_add_f32 pb_add_bytes pb_add_string
+          pb_add_msg pb_validate_required pb_msg_schema))
+
+  (fn bytes_hex
+    (params (h string))
+    (ret string)
+    (effects alloc)
+    (return (call hex_decode_or h "")))
+
+  (fn test_schema_and_pb
+    (params)
+    (ret unit)
+    (effects io alloc abort)
+    (let bench (call read_file "build/schemas/benchmark.pb"))
+    (let sr (call pb_schema_load_checked bench))
+    (call assert_eq_i64 (get sr code) (const i64 0))
+    (let schema (get sr handle))
+    (call assert_eq_u64 (call pb_schema_msg_count schema) (const u64 3))
+    (let req_id (call pb_schema_find_msg schema "benchmark.SumRequest"))
+    (call assert_eq_u64 req_id (const u64 0))
+    (call assert_eq_string (call pb_schema_msg_name schema req_id) "SumRequest")
+    (call assert_eq_bool (call pb_schema_msg_proto3 schema req_id) (const bool true))
+    (call assert_eq_u64 (call pb_schema_msg_field_count schema req_id) (const u64 2))
+    (let fi0 (call pb_schema_msg_field_start schema req_id))
+    (call assert_eq_string (call pb_schema_field_name schema fi0) "a")
+    (call assert_eq_u32 (call pb_schema_field_number schema fi0) (const u32 1))
+    (call assert_eq_u32 (call pb_schema_field_type schema fi0) (call pb_type_int32))
+    (call assert_eq_u64 (call pb_schema_find_field schema req_id (const u32 2)) (const u64 1))
+    ;; Schema loading rejects garbage.
+    (let badsr (call pb_schema_load_checked "garbage"))
+    (call assert_true (ne (get badsr code) (const i64 0)))
+    (call assert_eq_i64 (get badsr handle) (const i64 0))
+    (call assert_eq_i64 (call pb_schema_load "garbage") (const i64 0))
+    ;; Build SumRequest with setters.
+    (let h (call pb_msg_new schema req_id))
+    (call assert_true (call pb_set_i64 h (const u32 1) (const i64 150)))
+    (call assert_true (call pb_set_i64 h (const u32 2) (const i64 -1)))
+    (call assert_false (call pb_set_i64 h (const u32 9) (const i64 1)))
+    (call assert_false (call pb_set_bytes h (const u32 1) "x"))
+    (call assert_eq_u64 (call pb_field_count h) (const u64 2))
+    (call assert_eq_u64 (call pb_field_number h (const u64 0)) (const u64 1))
+    (call assert_eq_i64 (call pb_field_i64 h (const u64 0)) (const i64 150))
+    (call assert_eq_i64 (call pb_field_find h (const u32 2) (const u64 0)) (const i64 1))
+    (call assert_eq_i64 (call pb_field_find h (const u32 3) (const u64 0)) (const i64 -1))
+    (call assert_eq_string (call hex_encode (call pb_encode h)) "08960110ffffffffffffffffff01")
+    (call assert_eq_u64 (call pb_calc_size h) (const u64 14))
+    ;; Decode into the same handle (reuse).
+    (let raw (call bytes_hex "08960110ffffffffffffffffff01"))
+    (let dr (call pb_decode h raw))
+    (call assert_eq_i64 (get dr code) (const i64 0))
+    (call assert_eq_u64 (get dr field_count) (const u64 2))
+    (call assert_eq_u64 (get dr consumed) (const u64 14))
+    (call assert_eq_i64 (call pb_field_i64 h (const u64 1)) (const i64 -1))
+    (call assert_eq_bool (call pb_field_is_unknown h (const u64 0)) (const bool false))
+    (call assert_eq_u32 (call pb_field_type h (const u64 0)) (call pb_type_int32))
+    (call assert_eq_u64 (call pb_field_span_off h (const u64 0)) (const u64 0))
+    ;; Wrong wire type is preserved as unknown.
+    (let wrraw (call bytes_hex "0d01020304"))
+    (let wdr (call pb_decode h wrraw))
+    (call assert_eq_i64 (get wdr code) (const i64 0))
+    (call assert_eq_bool (call pb_field_is_unknown h (const u64 0)) (const bool true))
+    (call assert_eq_string (call hex_encode (call pb_field_bytes h (const u64 0))) "0d01020304")
+    ;; Decode errors.
+    (let e1 (call pb_decode h (call bytes_hex "08")))
+    (call assert_eq_i64 (get e1 code) (call pb_err_truncated))
+    (let e2 (call pb_decode h (call bytes_hex "80808080808080808002")))
+    (call assert_eq_i64 (get e2 code) (call pb_err_varint_overflow))
+    (let e3 (call pb_decode h (call bytes_hex "00")))
+    (call assert_eq_i64 (get e3 code) (call pb_err_field_number))
+    (let e4 (call pb_decode h (call bytes_hex "0e")))
+    (call assert_eq_i64 (get e4 code) (call pb_err_wire_type))
+    (let e5 (call pb_decode_with_limits h (call bytes_hex "089601") (const u64 1) (const u64 10)))
+    (call assert_eq_i64 (get e5 code) (call pb_err_size))
+    (call pb_msg_free h)
+    (call pb_schema_free schema)
+    (return (const unit)))
+
+  (fn test_complex_pb
+    (params)
+    (ret unit)
+    (effects io alloc abort)
+    (let data (call read_file "build/schemas/complex.pb"))
+    (let sr (call pb_schema_load_checked data))
+    (let schema (get sr handle))
+    (call assert_eq_i64 (get sr code) (const i64 0))
+    (println "p-scalars")
+    (let scid (call pb_schema_find_msg schema "test.Scalars"))
+    (let h (call pb_msg_new schema scid))
+    (call assert_true (call pb_set_f64 h (const u32 1) (const f64 -0.0)))
+    (call assert_true (call pb_set_f32 h (const u32 2) (const f32 1.5)))
+    (call assert_true (call pb_set_string h (const u32 9) "héllo"))
+    (call assert_false (call pb_set_string h (const u32 9) (call hex_decode_or "ff" "")))
+    (let enc (call pb_encode h))
+    (let raws (call hex_decode_or (call hex_encode enc) ""))
+    (let dr (call pb_decode h raws))
+    (call assert_eq_i64 (get dr code) (const i64 0))
+    (call assert_eq_u64 (call pb_field_u64 h (const u64 0)) (const u64 9223372036854775808))
+    (call assert_eq_u64 (call w_f64_to_bits (call pb_field_f64 h (const u64 0))) (const u64 9223372036854775808))
+    (call assert_eq_u64 (call pb_field_u64 h (const u64 1)) (const u64 1069547520))
+    (call assert_eq_u32 (call w_f32_to_bits (call pb_field_f32 h (const u64 1))) (const u32 1069547520))
+    (call assert_eq_string (call pb_field_string h (const u64 2)) "héllo")
+    (call assert_eq_bool (call pb_validate_required h) (const bool true))
+    (call pb_msg_clear h)
+    (call assert_eq_u64 (call pb_field_count h) (const u64 0))
+    (call pb_msg_free h)
+    (println "p-complex")
+    ;; Complex: repeated packed/unpacked, oneof, messages, maps.
+    (let cid (call pb_schema_find_msg schema "test.Complex"))
+    (let ch (call pb_msg_new schema cid))
+    (call assert_true (call pb_add_i64 ch (const u32 2) (const i64 1)))
+    (call assert_true (call pb_add_i64 ch (const u32 2) (const i64 -2)))
+    (call assert_true (call pb_set_u64 ch (const u32 7) (const u64 5)))
+    (call assert_false (call pb_add_u64 ch (const u32 7) (const u64 1)))
+    (call assert_true (call pb_set_string ch (const u32 8) "x"))
+    (call assert_eq_u64 (call pb_field_count ch) (const u64 3))
+    (call assert_eq_i64 (call pb_field_i64 ch (const u64 0)) (const i64 1))
+    (println "p-child")
+    ;; inner child
+    (let inner_id (call pb_schema_find_msg schema "test.Inner"))
+    (let ich (call pb_msg_new schema inner_id))
+    (call assert_true (call pb_set_i64 ich (const u32 1) (const i64 7)))
+    (call assert_true (call pb_set_msg ch (const u32 1) ich))
+    (let enc2 (call pb_encode ch))
+    (let dr2 (call pb_decode ch (call hex_decode_or (call hex_encode enc2) "")))
+    (call assert_eq_i64 (get dr2 code) (const i64 0))
+    (let sub (call pb_submsg ch (const u64 0)))
+    (call assert_true (ne sub (const i64 0)))
+    (call assert_eq_string (call hex_encode (call pb_field_string ch (const u64 0))) "0807")
+    (call pb_msg_free ch)
+    (println "p-deep")
+    ;; DeepChain recursion limit: 101 nested messages rejected at default depth 100.
+    (let did (call pb_schema_find_msg schema "test.DeepChain"))
+    (let root (call pb_msg_new schema did))
+    (let cur root)
+    (let i (const u64 0))
+    (while (lt i (const u64 101)) (do
+      (let nxt (call pb_msg_new schema did))
+      (let sok (call pb_set_msg cur (const u32 2) nxt))
+      (drop sok)
+      (set cur nxt)
+      (set i (add i (const u64 1)))))
+    (let sok2 (call pb_set_i64 cur (const u32 1) (const i64 7)))
+    (drop sok2)
+    (let deepenc (call pb_encode root))
+    (let dh (call pb_msg_new schema did))
+    (let ddr (call pb_decode dh deepenc))
+    (call assert_eq_i64 (get ddr code) (call pb_err_depth))
+    (call pb_msg_free dh)
+    (call pb_msg_free root)
+    (call pb_schema_free schema)
+    (return (const unit)))
+
+  (fn main
+    (params)
+    (ret u32)
+    (effects io alloc abort)
+    (println "schema/pb")
+    (call test_schema_and_pb)
+    (println "complex")
+    (call test_complex_pb)
+    (println "logic_pb_test: ok")
+    (return (const u32 0))))

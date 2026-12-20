@@ -1,0 +1,89 @@
+(anl 1
+  (module angrpc.tests.pb_driver)
+
+  (import "args.anl" (only get))
+  (import "fs.anl" (only read_file))
+  (import "../src/hex.anl" (only hex_encode))
+  (import "../src/schema.anl"
+    (only pb_schema_load_checked pb_schema_free pb_schema_find_msg
+          pb_schema_msg_full_name))
+  (import "../src/pb.anl"
+    (only pb_msg_new pb_msg_free pb_decode pb_encode pb_calc_size
+          pb_field_count pb_field_number pb_field_type pb_field_is_unknown
+          pb_field_i64 pb_field_u64 pb_field_span_off pb_field_span_len
+          pb_field_bytes pb_submsg))
+
+  (fn dump_msg
+    (params (h i64) (depth u64))
+    (ret unit)
+    (effects io alloc)
+    (let n (call pb_field_count h))
+    (let i (const u64 0))
+    (while (lt i n) (do
+      (let ch (call pb_submsg h i))
+      (print "f ") (print depth) (print " ") (print i)
+      (print " num=") (print (call pb_field_number h i))
+      (print " ty=") (print (call pb_field_type h i))
+      (print " unk=") (if (call pb_field_is_unknown h i) (do (print "1")) (do (print "0")))
+      (print " i64=") (print (call pb_field_i64 h i))
+      (print " u64=") (print (call pb_field_u64 h i))
+      (print " off=") (print (call pb_field_span_off h i))
+      (print " len=") (print (call pb_field_span_len h i))
+      (print " data=") (print (call hex_encode (call pb_field_bytes h i)))
+      (print " child=") (if (ne ch (const i64 0)) (do (print "1")) (do (print "0")))
+      (println "")
+      (if (ne ch (const i64 0))
+        (do (call dump_msg ch (add depth (const u64 1))))
+        (do))
+      (set i (add i (const u64 1)))))
+    (return (const unit)))
+
+  (fn main
+    (params)
+    (ret u32)
+    (effects io alloc)
+    (let schema_path (call get (const u64 0)))
+    (let msg_name (call get (const u64 1)))
+    (let cases_path (call get (const u64 2)))
+    (let sdata (call read_file schema_path))
+    (let cdata (call read_file cases_path))
+    (let sr (call pb_schema_load_checked sdata))
+    (if (ne (get sr code) (const i64 0))
+      (do
+        (print "schema_error ") (print (get sr code)) (println "")
+        (return (const u32 1)))
+      (do))
+    (let schema (get sr handle))
+    (let mid (call pb_schema_find_msg schema msg_name))
+    (if (eq mid (const u64 18446744073709551615))
+      (do
+        (println "message_not_found")
+        (call pb_schema_free schema)
+        (return (const u32 1)))
+      (do))
+    (let h (call pb_msg_new schema mid))
+    (let count (cast wrap u64 (str.load_u32_le cdata (const u64 0))))
+    (let pos (const u64 4))
+    (let idx (const u64 0))
+    (while (lt idx count) (do
+      (let clen (cast wrap u64 (str.load_u32_le cdata pos)))
+      (set pos (add pos (const u64 4)))
+      (let msg (str.slice cdata pos clen))
+      (set pos (add pos clen))
+      (let r (call pb_decode h msg))
+      (let code (get r code))
+      (print "case ") (print idx) (print " code ") (print code)
+      (print " fields ") (print (get r field_count))
+      (print " consumed ") (print (get r consumed)) (println "")
+      (if (eq code (const i64 0))
+        (do
+          (call dump_msg h (const u64 0))
+          (let enc (call pb_encode h))
+          (print "enc ") (print (call hex_encode enc))
+          (print " size ") (print (call pb_calc_size h)) (println ""))
+        (do))
+      (set idx (add idx (const u64 1)))))
+    (println "done")
+    (call pb_msg_free h)
+    (call pb_schema_free schema)
+    (return (const u32 0))))

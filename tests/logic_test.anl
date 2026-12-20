@@ -1,0 +1,227 @@
+(anl 1
+  (module angrpc.tests.logic_test)
+
+  (import "testing.anl"
+    (only assert assert_eq_u32 assert_eq_u64 assert_eq_bool
+          assert_eq_string assert_eq_i64 assert_true assert_false))
+  (import "../src/hex.anl" (only hex_encode hex_decode_or))
+  (import "../src/model.anl"
+    (only pb_err_truncated pb_err_varint_overflow pb_err_wire_type
+          pb_err_field_number pb_err_utf8 pb_err_depth pb_err_size
+          pb_err_group pb_err_required pb_ok
+          pb_type_double pb_type_float pb_type_int32 pb_type_message
+          pb_type_sint32 pb_type_sint64 pb_type_fixed32 pb_type_fixed64
+          pb_type_sfixed32 pb_wire_varint pb_wire_len
+          grpc_err_flag grpc_err_compress_flag grpc_err_frame_size
+          grpc_err_message_size grpc_err_truncated grpc_err_missing_te
+          grpc_err_pseudo grpc_err_meta_base64))
+  (import "../src/wire.anl"
+    (only w_varint_get w_varint_size w_varint_put w_zigzag32_encode
+          w_zigzag32_decode w_zigzag64_encode w_zigzag64_decode
+          w_i32_bits w_tag_make w_tag_number w_tag_wire w_tag_valid_number
+          w_type_wire w_type_packable))
+  (import "../src/float_bits.anl"
+    (only w_bits_to_f64 w_f64_to_bits w_f32_bits_to_f64_bits w_bits_to_f32
+          w_f32_to_bits w_f64_bits_to_f32_bits))
+  (import "../src/grpc_meta.anl"
+    (only grpc_meta_new grpc_meta_add grpc_meta_to_string grpc_meta_free
+          grpc_meta_validate grpc_meta_name_valid grpc_meta_bin_valid
+          grpc_meta_bin_decode grpc_meta_get grpc_meta_join grpc_meta_count
+          grpc_meta_count_name grpc_meta_name_at grpc_meta_value_at))
+  (import "../src/grpc_status.anl"
+    (only grpc_status_parse grpc_status_resolve grpc_http_status_to_code
+          grpc_timeout_parse grpc_timeout_format grpc_message_escape
+          grpc_message_unescape grpc_rpc_status_parse))
+  (import "../src/grpc_frame.anl"
+    (only grpc_frames_new grpc_frames_new_ex grpc_frames_free
+          grpc_frames_end grpc_frames_reset grpc_frames_set_encoding
+          grpc_message_frames grpc_event_count grpc_event_type
+          grpc_event_code grpc_event_seq grpc_event_compressed
+          grpc_event_msg grpc_event_len grpc_frame_encode
+          grpc_frame_encode_compressed grpc_events_clear))
+  (import "../src/grpc_call.anl"
+    (only grpc_call_new grpc_call_new_typed grpc_call_free grpc_call_reset
+          grpc_call_state grpc_call_failed grpc_call_http_status
+          grpc_call_final_status grpc_call_message_count
+          grpc_call_event_count grpc_call_event_type grpc_call_event_code
+          grpc_call_event_data grpc_on_headers grpc_on_trailers
+          grpc_on_message grpc_on_data grpc_on_end_stream
+          grpc_call_set_request grpc_call_request_close grpc_call_set_limits
+          grpc_call_done grpc_call_resp_headers grpc_call_req_closed
+          grpc_ev_status grpc_ev_message grpc_ev_trailers
+          grpc_ev_response_headers))
+
+  (fn bytes_hex
+    (params (h string))
+    (ret string)
+    (effects alloc)
+    (return (call hex_decode_or h "")))
+
+  (fn test_wire
+    (params)
+    (ret unit)
+    (effects alloc abort)
+    ;; varint canonical sizes and decoding
+    (call assert_eq_u64 (call w_varint_size (const u64 0)) (const u64 1))
+    (call assert_eq_u64 (call w_varint_size (const u64 127)) (const u64 1))
+    (call assert_eq_u64 (call w_varint_size (const u64 128)) (const u64 2))
+    (call assert_eq_u64 (call w_varint_size (const u64 18446744073709551615)) (const u64 10))
+    (let one (call bytes_hex "01"))
+    (let r1 (call w_varint_get one (const u64 0) (str.len one)))
+    (call assert_eq_i64 (get r1 code) (const i64 0))
+    (call assert_eq_u64 (get r1 val) (const u64 1))
+    (let maxv (call bytes_hex "ffffffffffffffffff01"))
+    (let r2 (call w_varint_get maxv (const u64 0) (str.len maxv)))
+    (call assert_eq_i64 (get r2 code) (const i64 0))
+    (call assert_eq_u64 (get r2 val) (const u64 18446744073709551615))
+    (call assert_eq_u64 (get r2 pos) (const u64 10))
+    ;; overflow (10th byte > 1) and 11 bytes
+    (let ov (call bytes_hex "80808080808080808002"))
+    (let r3 (call w_varint_get ov (const u64 0) (str.len ov)))
+    (call assert_eq_i64 (get r3 code) (call pb_err_varint_overflow))
+    (let ov2 (call bytes_hex "8080808080808080808001"))
+    (let r4 (call w_varint_get ov2 (const u64 0) (str.len ov2)))
+    (call assert_eq_i64 (get r4 code) (call pb_err_varint_overflow))
+    (let tr (call bytes_hex "80"))
+    (let r5 (call w_varint_get tr (const u64 0) (str.len tr)))
+    (call assert_eq_i64 (get r5 code) (call pb_err_truncated))
+    ;; zigzag
+    (call assert_eq_u64 (call w_zigzag32_encode (const i64 -1)) (const u64 1))
+    (call assert_eq_u64 (call w_zigzag32_encode (const i64 1)) (const u64 2))
+    (call assert_eq_u64 (call w_zigzag32_encode (const i64 -2147483648)) (const u64 4294967295))
+    (call assert_eq_i64 (call w_zigzag32_decode (const u32 4294967295)) (const i64 -2147483648))
+    (call assert_eq_i64 (call w_zigzag32_decode (const u32 2)) (const i64 1))
+    (call assert_eq_u64 (call w_zigzag64_encode (const i64 -1)) (const u64 1))
+    (call assert_eq_i64 (call w_zigzag64_decode (const u64 1)) (const i64 -1))
+    (call assert_eq_i64 (call w_zigzag64_decode (call w_zigzag64_encode (const i64 -9223372036854775808)))
+          (const i64 -9223372036854775808))
+    (call assert_eq_u64 (call w_i32_bits (const i64 -1)) (const u64 18446744073709551615))
+    ;; tags and wire mapping
+    (call assert_eq_bool (call w_tag_valid_number (const u64 0)) (const bool false))
+    (call assert_eq_bool (call w_tag_valid_number (const u64 536870912)) (const bool false))
+    (call assert_eq_bool (call w_tag_valid_number (const u64 19000)) (const bool true))
+    (call assert_eq_u64 (call w_tag_make (const u64 5) (const u32 2)) (const u64 42))
+    (call assert_eq_u64 (call w_tag_number (const u64 42)) (const u64 5))
+    (call assert_eq_u32 (call w_tag_wire (const u64 42)) (const u32 2))
+    (call assert_eq_u32 (call w_type_wire (call pb_type_sint64)) (const u32 0))
+    (call assert_eq_u32 (call w_type_wire (call pb_type_double)) (const u32 1))
+    (call assert_eq_u32 (call w_type_wire (call pb_type_message)) (const u32 2))
+    (call assert_eq_u32 (call w_type_wire (call pb_type_fixed32)) (const u32 5))
+    (call assert_eq_bool (call w_type_packable (call pb_type_sint32)) (const bool true))
+    (call assert_eq_bool (call w_type_packable (call pb_type_message)) (const bool false))
+    (return (const unit)))
+
+  (fn test_float_bits
+    (params)
+    (ret unit)
+    (effects alloc abort)
+    (call assert_eq_u64 (call w_f64_to_bits (const f64 1.5)) (const u64 4609434218613702656))
+    (call assert_eq_u64 (call w_f64_to_bits (const f64 -0.0)) (const u64 9223372036854775808))
+    (call assert_eq_u64 (call w_f64_to_bits (call w_bits_to_f64 (const u64 1))) (const u64 1))
+    (call assert_eq_u64 (call w_f64_to_bits (call w_bits_to_f64 (const u64 4503599627370495))) (const u64 4503599627370495))
+    (call assert_eq_u64 (call w_f64_to_bits (call w_bits_to_f64 (const u64 9214364837600034816))) (const u64 9214364837600034816))
+    (call assert_eq_u64 (call w_f64_to_bits (call w_bits_to_f64 (const u64 9218868437227405312))) (const u64 9218868437227405312))
+    (call assert_eq_u64 (call w_f64_to_bits (call w_bits_to_f64 (const u64 18442240474082181120))) (const u64 18442240474082181120))
+    (let nanv (call w_bits_to_f64 (const u64 9221120237041090561)))
+    (call assert_false (eq nanv nanv))
+    (call assert_eq_u64 (call w_f64_to_bits nanv) (const u64 9221120237041090560))
+    (call assert_eq_u64 (call w_f32_bits_to_f64_bits (const u32 1069547520)) (const u64 4609434218613702656))
+    (call assert_eq_u64 (call w_f32_bits_to_f64_bits (const u32 1)) (const u64 3936146074321813504))
+    (call assert_eq_u64 (call w_f32_bits_to_f64_bits (const u32 2143289344)) (const u64 9221120237041090560))
+    (call assert_eq_u32 (call w_f64_bits_to_f32_bits (const u64 4609434218613702656)) (const u32 1069547520))
+    (call assert_eq_u32 (call w_f32_to_bits (call w_bits_to_f32 (const u32 1069547520))) (const u32 1069547520))
+    (call assert_eq_u32 (call w_f32_to_bits (call w_bits_to_f32 (const u32 1))) (const u32 1))
+    (call assert_eq_u32 (call w_f32_to_bits (call w_bits_to_f32 (const u32 2147483648))) (const u32 2147483648))
+    (call assert_eq_u32 (call w_f32_to_bits (call w_bits_to_f32 (const u32 2139095040))) (const u32 2139095040))
+    (return (const unit)))
+
+  (fn test_grpc_modules
+    (params)
+    (ret unit)
+    (effects io alloc abort)
+    ;; Metadata builder and accessors
+    (println "g-meta")
+    (let mh (call grpc_meta_new))
+    (let a1 (call grpc_meta_add mh "a" "1"))
+    (let a2 (call grpc_meta_add mh "b" "22"))
+    (let a3 (call grpc_meta_add mh "a" "3"))
+    (call assert_true a1)
+    (call assert_true a2)
+    (call assert_true a3)
+    (let meta (call grpc_meta_to_string mh))
+    (call assert_eq_u64 (call grpc_meta_count meta) (const u64 3))
+    (call assert_eq_u64 (call grpc_meta_count_name meta "a") (const u64 2))
+    (call assert_eq_string (call grpc_meta_get meta "a") "1")
+    (call assert_eq_string (call grpc_meta_join meta "a") "1,3")
+    (call assert_eq_string (call grpc_meta_name_at meta (const u64 1)) "b")
+    (call assert_eq_string (call grpc_meta_value_at meta (const u64 1)) "22")
+    (call assert_eq_i64 (call grpc_meta_validate meta) (const i64 0))
+    (call grpc_meta_free mh)
+    (call assert_false (call grpc_meta_name_valid "Foo" (const bool false)))
+    (call assert_true (call grpc_meta_name_valid ":path" (const bool true)))
+    (call assert_true (call grpc_meta_bin_valid "AQIDBA"))
+    (call assert_false (call grpc_meta_bin_valid "AQ=A"))
+    (call assert_eq_u64 (str.len (call grpc_meta_bin_decode "AQIDBA==")) (const u64 4))
+    (println "g-status")
+    ;; Status, timeout, percent codec
+    (let t1 (call grpc_timeout_parse "1S"))
+    (call assert_true (get t1 ok))
+    (call assert_eq_u64 (get t1 ns) (const u64 1000000000))
+    (let t2 (call grpc_timeout_parse "bad"))
+    (call assert_false (get t2 ok))
+    (call assert_eq_string (call grpc_timeout_format (const u64 100000000)) "100m")
+    (call assert_eq_string (call grpc_timeout_format (const u64 0)) "0n")
+    (call assert_eq_string (call grpc_message_escape "a b%") "a b%25")
+    (call assert_eq_string (call grpc_message_unescape "a%20b%25") "a b%")
+    (call assert_eq_i64 (call grpc_http_status_to_code (const u64 404)) (const i64 12))
+    (call assert_eq_i64 (call grpc_http_status_to_code (const u64 503)) (const i64 14))
+    (call assert_eq_i64 (call grpc_http_status_to_code (const u64 500)) (const i64 2))
+    (println "g-frame")
+    ;; Frame parser and call state without building descriptor meta strings in AnLang
+    (let fh (call grpc_frames_new (const u64 1000) (const u32 0) (const u64 1000)))
+    (let frame (call grpc_frame_encode "hello"))
+    (call assert_eq_string (call hex_encode frame) "000000000568656c6c6f")
+    (let ret (call grpc_message_frames fh frame (const u64 0) (str.len frame)))
+    (call assert_eq_i64 ret (const i64 0))
+    (call assert_eq_u64 (call grpc_event_count fh) (const u64 2))
+    (call assert_eq_u32 (call grpc_event_type fh (const u64 0)) (const u32 1))
+    (call assert_eq_string (call grpc_event_msg fh (const u64 1)) "hello")
+    (call assert_eq_i64 (call grpc_frames_end fh) (const i64 0))
+    (call grpc_frames_free fh)
+    (println "g-gz")
+    ;; compressed frame roundtrip
+    (let gz (call grpc_frame_encode_compressed "hello" (const u32 1)))
+    (call assert_true (gt (str.len gz) (const u64 5)))
+    (let fh2 (call grpc_frames_new (const u64 1000) (const u32 1) (const u64 1000)))
+    (let gret (call grpc_message_frames fh2 gz (const u64 0) (str.len gz)))
+    (call assert_eq_i64 gret (const i64 0))
+    (call assert_eq_string (call grpc_event_msg fh2 (const u64 1)) "hello")
+    (call assert_true (call grpc_event_compressed fh2 (const u64 1)))
+    (call grpc_frames_free fh2)
+    (println "g-badframe")
+    ;; flag/encoding mismatch rejected
+    (let fh3 (call grpc_frames_new (const u64 1000) (const u32 0) (const u64 1000)))
+    (let badframe (call grpc_frame_encode_compressed "x" (const u32 1)))
+    (let bret (call grpc_message_frames fh3 badframe (const u64 0) (str.len badframe)))
+    (call assert_eq_i64 bret (call grpc_err_compress_flag))
+    (call grpc_frames_free fh3)
+    (println "g-call")
+    ;; Call state minimal client flow
+    (let ch (call grpc_call_new (const u32 0)))
+    (call assert_true (ne ch (const i64 0)))
+    (call assert_eq_u32 (call grpc_call_state ch) (const u32 0))
+    (call grpc_call_free ch)
+    (return (const unit)))
+
+  (fn main
+    (params)
+    (ret u32)
+    (effects io alloc abort)
+    (println "wire")
+    (call test_wire)
+    (println "float")
+    (call test_float_bits)
+    (println "grpc")
+    (call test_grpc_modules)
+    (println "logic_test: ok")
+    (return (const u32 0))))

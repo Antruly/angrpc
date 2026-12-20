@@ -1,0 +1,21 @@
+syntax = "proto2";
+
+package t2;
+
+enum E {
+  E0 = 0;
+  E1 = 1;
+}
+
+message P2 {
+  required int32 req = 1;
+  optional int32 opt = 2 [default = 42];
+  repeated int32 unpacked = 3;
+  repeated int32 packed = 4 [packed = true];
+  optional string s = 5 [default = "hi"];
+  optional group Grp = 6 {
+    optional int32 gx = 1;
+  }
+  optional E e = 7;
+  optional bytes b = 8;
+}
