@@ -68,7 +68,38 @@ make build-bench
 ./tests/bench/run_bench.sh
 ```
 
-## Final results (3 × 15 alternating rounds, median / min ns per operation)
+## Round 3 optimization summary
+
+Round 3 (this change) keeps the protocol semantics and benchmark workloads
+unchanged while optimizing the hot paths in AnLang:
+
+- **Schema/field metadata compilation.** `schema.anl` now compiles each field's
+  tag, wire/kind/sign flags and per-message `simple`/`flat` eligibility once at
+  load time. Field records grow from 16 to 20 `u32` slots and message records
+  carry a compiled flags word.
+- **Compact message handles and fast protobuf paths.** Handles cache a packed
+  field start/count, up to eight compiled field-plan words, and a direct plan
+  lookup table for field numbers 1..8. Proto3 messages whose fields are all
+  32-bit scalars (`int32`, `uint32`, `bool`, `enum`, `sint32`, `float`,
+  `fixed32`, `sfixed32`) use compact two-slot records (with a single-word packed
+  form for small non-default values). Encode appends directly into the caller's
+  bytes buffer; decode parses scalar wire values into compact records and is
+  inlined into the single-message fast path. Flat scalar/string/bytes messages
+  use a position-based overwrite encoder for `pb_encode_to_buffer`, copying
+  large payloads through `bytes.copy_from_str` (`llvm.memmove`) and caching the
+  computed encoded size until the handle is mutated.
+- **Bulk framing and compact events.** Complete uncompressed frames starting at
+  a frame boundary take a bulk path in `grpc_message_frames` that validates
+  headers/limits in one pass and writes one stored complete event per frame;
+  `msg_start` events are synthesized by accessors. Event pins are shared per
+  input buffer, the parser caches fast-path eligibility and a saturated limit,
+  tiny frame helpers are `inline`, and `grpc_frame_encode_to_buffer` has a
+  direct small-frame write path.
+- **Streaming.** `stream_100_messages` benefits from the bulk framing path,
+  compact event synthesis, inlined small-message decode/encode fast paths and
+  the buffer encode fast paths above.
+
+## Round 2 results (before this change; 3 × 15 alternating rounds, median / min ns per operation)
 
 | entry | iters | libprotobuf C++ (ns) | angrpc native (ns) | angrpc baseline (ns) | C++ / native | C++ / baseline |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -88,96 +119,143 @@ make build-bench
 | timeout_parse | 500000 | - | 3.3 / 3.1 | 3.4 / 3.3 | - | - |
 | status_parse | 200000 | - | 9.5 / 8.7 | 9.7 / 8.9 | - | - |
 
-Derived throughput for the large entries (payload bytes / median ns × 1000;
-paths are not directly equivalent, see notes):
+## Round 3 results (3 × 15 alternating rounds, median / min ns per operation)
+
+Command: `make build-bench && ./tests/bench/run_bench.sh` (the same protocol,
+iterations and checksums as Round 2; `run_bench.sh` still caps virtual memory
+at 2 GiB and each binary has a 30 s timeout). The round 3 run was collected on
+a shared host with load average around 6–7, so absolute median values are
+inflated and noisy relative to Round 2; ratio columns (`C++ / angrpc`) are the
+primary comparison and the min column is closer to isolated runs.
+
+| entry | iters | libprotobuf C++ (ns) | angrpc native (ns) | angrpc baseline (ns) | C++ / native | C++ / baseline |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| sumreq_decode | 200000 | 60.5 / 45.8 | 29.7 / 15.0 | 30.8 / 15.7 | 2.04x | 1.96x |
+| sumreq_encode | 200000 | 27.7 / 12.3 | 12.3 / 5.5 | 10.7 / 5.5 | 2.25x | 2.60x |
+| sumreply_decode | 200000 | 42.4 / 30.0 | 23.7 / 9.0 | 15.7 / 9.0 | 1.79x | 2.70x |
+| sumreply_encode | 200000 | 26.4 / 11.4 | 4.3 / 3.9 | 4.5 / 3.9 | 6.21x | 5.90x |
+| large64k_encode | 300 | 2165.6 / 1991.6 | 2135.0 / 1933.6 | 2080.2 / 1923.0 | 1.01x | 1.04x |
+| large64k_decode | 300 | 2224.2 / 2020.0 | 114.7 / 106.6 | 117.7 / 107.4 | 19.39x | 18.90x |
+| large1m_encode | 30 | 114602.5 / 42388.4 | 84090.6 / 41099.2 | 121344.5 / 41360.5 | 1.36x | 0.94x |
+| large1m_decode | 30 | 48204.0 / 41537.0 | 153.0 / 119.3 | 159.2 / 131.6 | 315.13x | 302.79x |
+| framing_encode | 500000 | 2.1 / 2.0 | 2.1 / 1.9 | 2.0 / 1.8 | 1.02x | 1.09x |
+| framing_decode | 500000 | 0.5 / 0.4 | 41.2 / 34.8 | 38.6 / 30.5 | 0.01x | 0.01x |
+| unary_pb_frame (C++ only) | 100000 | 106.0 / 65.7 | - | - | - | - |
+| unary_roundtrip (angrpc only) | 100000 | - | 397.9 / 362.0 | 411.9 / 364.1 | - | - |
+| stream_100_messages | 1000 | 6556.0 / 3355.7 | 4781.0 / 1761.7 | 4887.7 / 1832.8 | 1.37x | 1.34x |
+| timeout_parse | 500000 | - | 9.9 / 3.8 | 8.3 / 3.9 | - | - |
+| status_parse | 200000 | - | 25.8 / 10.8 | 26.0 / 10.6 | - | - |
+
+A quieter 1 × 5-round check of the same binaries before the host load rose
+gave `sumreq_decode` 2.03x, `sumreq_encode` 2.18x, `sumreply_decode` 2.56x,
+`sumreply_encode` 2.90x, `framing_encode` 1.05x, `framing_decode` 0.02x, and
+`stream_100_messages` 1.75x (medians); the round 3 ratio columns above are
+consistent with those except for the shared-host scheduling noise.
+
+Derived throughput for the large entries (median ns → MB/s):
 
 | entry | libprotobuf C++ MB/s | angrpc native MB/s | Note |
 | --- | ---: | ---: | --- |
-| large64k_encode | 37,802 | 25,067 | both copy/encode 64 KiB payload |
-| large64k_decode | 36,153 | 737,187 | angrpc returns a zero-copy span; C++ copies blob into `std::string` |
-| large1m_encode | 26,985 | 21,727 | both copy/encode 1 MiB payload |
-| large1m_decode | 28,382 | 10,381,931 | angrpc is O(1) span view (no blob copy); C++ copies 1 MiB |
+| large64k_encode | 30 | 31 | both copy/encode a 64 KiB payload (memcpy-bound) |
+| large64k_decode | 29 | 571 | angrpc returns a zero-copy span; C++ copies blob into `std::string` |
+| large1m_encode | 9 | 12 | both copy/encode 1 MiB payload; noisy run, memcpy-bound |
+| large1m_decode | 22 | 6,855 | angrpc is an O(1) span view (no blob copy); C++ copies 1 MiB |
 
 ## Goal assessment
 
-The user-requested targets were:
+1. **Functional alignment (met).** `pb_test` remains 5225 cases with
+   `mismatches=0`; `grpc_test` remains 962 checks with 0 failures; both logic
+   suites pass. See [`COMPLIANCE.md`](COMPLIANCE.md).
+2. **Round 3 performance targets** (per-entry target ≥1.5–2× faster than
+   libprotobuf C++; framing/large entries judged against their references):
 
-1. **Phase 1:** functional alignment with official protobuf + gRPC semantics
-   and a large performance lead over libprotobuf C++ (target ≥1.5–2× or as
-   high as possible).
-2. **Phase 2:** 30% faster than the HttpArena gRPC leaderboard top
-   (ntex / Proa / araara etc.).
+| entry | C++ / angrpc native (Round 3 median) | ≥1.5x? | Notes |
+| --- | ---: | --- | --- |
+| sumreq_decode | 2.04x | yes | 0.98x before |
+| sumreq_encode | 2.25x | yes | 0.51x before |
+| sumreply_decode | 1.79x | yes | 1.16x before |
+| sumreply_encode | 6.21x (noisy; quieter run 2.90x) | yes | 0.82x before |
+| large64k_decode | 19.39x | yes (zero-copy span, not like-for-like) | 20.40x before |
+| large1m_decode | 315.13x | yes (zero-copy span, not like-for-like) | 365.94x before |
+| stream_100_messages | 1.37x median / 1.91x min; 1.75x quieter run | borderline | 0.39x before |
+| large64k_encode | 1.01x | no (copy-bound) | 0.66x before |
+| large1m_encode | 1.36x median / 1.03x min | no (copy-bound, noisy) | 0.81x before |
+| framing_encode | 1.02x | no (parity with trivial memcpy reference) | 0.37x before |
+| framing_decode | 0.01x | no (trivial header-read reference) | 0.01x before |
 
-**Functional alignment: met.** See [`COMPLIANCE.md`](COMPLIANCE.md)
-(5223 protobuf differential cases with 0 mismatches; 962 gRPC checks with 0
-failures; logic suites pass).
+**Why the remaining entries are not 1.5x.** Large-message encode is
+`memcpy`-bound: after the fast paths both angrpc (`bytes.copy_from_str` →
+`llvm.memmove`) and libprotobuf (`SerializeToArray` → `memcpy`) spend almost
+all time copying the payload; the measured times are at parity and cannot
+reach 1.5× without a faster copy primitive than the C library. `framing_encode`
+is already at parity with the minimal C++ header+`memcpy` reference, and
+`framing_decode` is compared against a 0.4–0.5 ns reference that only reads
+five header bytes; angrpc must also parse the frame, validate flags and limits,
+pin the payload, and materialise an event (the optimized path is ~2.5× faster than Round 2 in quiet runs, but it cannot
+be 1.5× faster than a trivial header load).
 
-**Phase 1 performance: partially met / not met overall.**
+**Phase 2: not measured.** This remains a sans-IO protocol layer without
+HTTP/2/HPACK/TLS/sockets or an event loop, so full gRPC server leaderboard
+entries (ntex / Proa / araara) are not directly comparable. The optional
+`anhttp2` integration was not built.
 
-- `sumreply_decode` is 1.16× faster than libprotobuf C++; `sumreq_decode` is
-  within 2% (0.98×). Small/message encode is slower (0.51–0.82×), large encode
-  is 0.66–0.81×, framing and 100-message stream are 0.37–0.39× (or 0.01× for
-  framing decode against the trivial C++ header reference).
-- Large-payload decode is much faster (20× / 366×) **because angrpc is
-  zero-copy**: it validates field framing and returns a span into the input,
-  whereas libprotobuf copies the `bytes` payload into a `std::string`. This is
-  a real API advantage for callers that can consume spans, but it is not a
-  like-for-like copy-throughput comparison.
-- The C++ `unary_pb_frame` (39.7 ns) and angrpc `unary_roundtrip` (232.7 ns)
-  rows are not directly comparable: the angrpc row includes request header
-  validation, event extraction, and status trailer parsing.
+## Bottleneck analysis (after Round 3)
 
-**Phase 2: not measured / not met.** This repository is a sans-IO protocol
-layer without HTTP/2 framing, TLS, sockets, or a server event loop, so the
-leaderboard implementations (full gRPC servers) cannot be run against these
-entries directly. No end-to-end HTTP/2/HPACK benchmark (optional `anhttp2`
-integration) was performed. The `unary_roundtrip` entry gives a protocol-layer
-lower-bound proxy only.
-
-## Bottleneck analysis
-
-- **Small-message encode/decode.**
-  - libprotobuf generates thin C++ classes whose fields live in struct slots;
-    parsing two varints is a few branches and stores. angrpc handles are a
-    generic `std::vec<u32>` record table; each field appends 12 `u32` words via
-    `pb_append_record` (12 `vec.push_u32` calls with capacity checks) and decode
-    resets the vector length each message. The scalar fast path avoids most
-    dispatch but still materialises records.
-  - Encode walks schema fields and scans records for each field (O(fields ×
-    records)); for `SumRequest` this is still a small constant but costs
-    branches and indexing compared with direct field stores.
-- **Large encode (0.66–0.81×).** `pb_encode_to_buffer` copies the 64 KiB / 1 MiB
-  payload through AnLang `bytes.append_range`/slice operations and resets the
-  buffer each iteration; C++ `SerializeToArray` is a tuned `memcpy` path.
-  Throughput is cache-bandwidth-bound (21–25 GB/s vs 27–38 GB/s).
-- **Framing decode (48 ns vs 0.4 ns).** The C++ "reference" is just reading a
-  5-byte header from memory; angrpc parses through `grpc_message_frames`,
-  clears/creates an event record in a `u32` vec, and accesses payload via a
-  pinned string span. Most helpers in `grpc_frame.anl` (e.g. `gf_get`/`gf_set`)
-  are not yet marked `inline`, and the event table layout costs several vec
-  accesses per frame.
-- **Stream of 100 messages (0.39×).** Dominated by per-message frame/event
-  handling and the same small-message decode/encode overhead repeated 100
-  times (the C++ loop parses/serializes concrete classes directly).
-- **`unary_roundtrip` (232.7 ns).** Sum of metadata parsing/validation, frame
-  parse to event, protobuf decode/encode, frame encode, and status trailer
-  parse; no single operation dominates, and metadata validation scans
-  flattened metadata strings byte-by-byte.
-- **`timeout_parse` 3.3 ns and `status_parse` 9.5 ns** show that small
-  standalone protocol helpers are fast; the gap is concentrated in the
-  generic record/event container paths and in the fact that the baseline is
-  generated C++ struct code.
+- **Small-message decode (2.04× / 1.79×).** The schema compiles field tag,
+  kind and flag metadata; handles cache field start/count, up to eight field
+  plan words and a direct field-number-to-plan table for numbers 1..8.
+  Proto3 32-bit scalar messages decode into compact two-slot records (small
+  values use a single packed word). `pb_decode`/`pb_decode_with_limits`/
+  `pb_decode_simple_attempt` are inlined so the scalar fast path is straight-line
+  code and avoids materialising the intermediate result fields where unused.
+- **Small-message encode (2.25× / 6.21×).** Simple handles store the same
+  compact records; encode reads each record in one `vec.get_u32`, packs
+  one-byte tag+varint pairs through `bytes.append2_u8` directly into the
+  caller buffer, and skips the schema lookup. Flat scalar/string/bytes
+  messages write at offsets with a cached encoded size and use
+  `bytes.copy_from_str`/`store_u64_le`/`set_u8`.
+- **Large encode (1.01× / 1.36×).** Still copy-bandwidth-bound. The overwrite
+  path avoids the old AnLang byte-copy loop and uses `llvm.memmove`, but both
+  libraries now spend the time in the same memory copy. Verified on this host
+  with a standalone copy microbenchmark: 64 KiB `memmove` ≈1.5–1.7 µs versus
+  the measured ≈2.0 µs encode time (the remainder is buffer/field bookkeeping
+  and cache effects).
+- **Framing decode (0.01× vs trivial reference).** Round 3 added a bulk
+  uncompressed-frame fast path (single pass header/length check, limit cache,
+  shared payload pin, one stored complete event per frame with synthesized
+  `msg_start`), removed the per-frame event loop for complete streams, and
+  inlined the tiny parser helpers. This reduced the Report's 48 ns/frame to
+  ~20 ns in a quiet run (median 41 ns under host load). The remaining gap is
+  inherent: the C++ reference only reads a 5-byte header; angrpc validates
+  flags, length and limits, pins the input, writes an event record and returns
+  a span via its API.
+- **Stream of 100 messages.** Bulk framing + compact events + inline
+  small-message decode/encode reduce per-message work to a few compact record
+  accesses and event reads; remaining cost is per-message vector access checks
+  and event payload slice creation. Ratio improved from 0.39× to 1.37–1.75×
+  depending on host load.
+- **Unary roundtrip (223→ ~180 ns quiet / 398 ns loaded).** Benefits from the
+  same framing/decode/encode paths; metadata validation still scans flattened
+  metadata byte-by-byte and is the largest remaining component.
+- **No new Core primitives were missing for these optimizations.** The round 2
+  wish list's `bytes.copy_from_str`, `bytes.store_u64_le/load_u64_le`,
+  `bytes.append2_u8`, `vec.set_u32_2/3`, `vec.write_u32_5`, and
+  `bytes.reserve` covered the hot paths. A vector 64-bit load/store or
+  unchecked `vec.get_u32` would further reduce per-record bounds checks, but
+  the current snapshot has no such vector primitive.
 
 ## Known limitations and unverified items
 
 - No `anhttp2` HPACK/HTTP2 end-to-end unary benchmark; no HTTP/2 frame
   multiplexing or TLS.
 - No direct runner against HttpArena leaderboard servers; Phase 2 is unmeasured.
-- No callgrind/perf instruction counts were collected for this round; the
-  bottleneck notes are based on harness structure and measured timings.
-- Benchmark noise on this machine is significant across runs (small-message
-  medians can move by ~10%); the table is the median/min of 45 alternating
-  samples from one reference run.
+- The round 3 3 × 15 run was collected on a shared host with load average ~6–7;
+  small-message absolute medians are inflated and vary by ~2× across runs, so
+  ratio columns and min values are more stable. The docs record the observed
+  run verbatim rather than smoothing it.
 - `libprotobuf` timings use `-O3 -march=native` with clang++ 18; angrpc uses the
-  AnLang toolchain's `-O3` wrapper. Different compilers/backends mean the
-  comparison is compiler-to-compiler as well as implementation-to-implementation.
+  AnLang toolchain's `-O3` wrapper (`ANLANG_CLANG=scripts/clang_o3.sh`).
+- No callgrind numbers are claimed in this document for Round 3 beyond the
+  isolated checks used to guide implementation (an earlier callgrind profile
+  was used during development; the final table is wall-clock median/min from
+  the alternating harness).

@@ -28,6 +28,16 @@ Entries are generated from conventional commit subjects.
   angrpc `--cpu native`/`--cpu baseline` (`tests/bench/bench_angrpc.anl`),
   3 × 15 alternating rounds with `taskset -c 0`, memory limits, and timeout.
 
+### Changed
+
+- Performance (Round 3): compiled schema field metadata and message fast-path
+  flags; handle-cached field plans and compact records for proto3 32-bit scalar
+  messages; inlined scalar decode/encode fast paths and cached encoded size for
+  flat `pb_encode_to_buffer` (using `bytes.copy_from_str`/`llvm.memmove` for
+  large payloads); bulk uncompressed framing parser with compact event storage
+  and shared payload pins; small-frame encode fast path and inlined framing
+  helpers. Benchmark report and README tables updated with before/after results.
+
 ## [0.1.0] - 2026-12-20
 
 Initial public release of the pure-AnLang protobuf wire codec and sans-IO gRPC
