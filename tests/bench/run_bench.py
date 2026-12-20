@@ -27,7 +27,12 @@ if proto_lib not in env_ld:
 
 def run_one(path, pin):
     cmd = (["taskset", "-c", "0"] if pin else []) + [path]
-    p = subprocess.run(cmd, capture_output=True, text=True, cwd=ROOT, env=ENV)
+    timeout = float(os.environ.get("BENCH_TIMEOUT", "30"))
+    try:
+        p = subprocess.run(cmd, capture_output=True, text=True, cwd=ROOT, env=ENV,
+                           timeout=timeout)
+    except subprocess.TimeoutExpired:
+        raise SystemExit("bench timed out after %.0fs: %s" % (timeout, path))
     if p.returncode != 0:
         raise SystemExit("bench failed %s: %s" % (path, p.stderr[:400]))
     res = {}

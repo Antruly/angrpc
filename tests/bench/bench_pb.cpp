@@ -20,6 +20,12 @@ static uint64_t now_ns() {
 
 static volatile uint64_t g_sink = 0;
 
+// Compiler barrier that forces memory buffers to be re-read/re-written each
+// iteration so the optimizer cannot hoist benchmark work out of the loop.
+static inline void clobber_mem(const void* p) {
+  __asm__ __volatile__("" : : "r"(p) : "memory");
+}
+
 static void report(const char* name, uint64_t iters, uint64_t ns) {
   printf("entry %s iters %llu ns %llu\n", name, (unsigned long long)iters,
          (unsigned long long)ns);
@@ -163,6 +169,7 @@ int main() {
   }
   uint64_t t0 = now_ns();
   for (uint64_t i = 0; i < frame_iters; ++i) {
+    clobber_mem(frame);
     unsigned char* p = frame;
     p[4] = (unsigned char)plen;
     memcpy(p + 5, payload, plen);
@@ -178,6 +185,7 @@ int main() {
   }
   t0 = now_ns();
   for (uint64_t i = 0; i < frame_iters; ++i) {
+    clobber_mem(frame);
     uint32_t n = ((uint32_t)frame[0 + 1] << 24) | ((uint32_t)frame[2] << 16) |
                  ((uint32_t)frame[3] << 8) | (uint32_t)frame[4];
     chk += n + frame[5];
@@ -212,6 +220,7 @@ int main() {
   }
   t0 = now_ns();
   for (uint64_t i = 0; i < unary_iters; ++i) {
+    clobber_mem(req_frame);
     uint32_t n = ((uint32_t)req_frame[1] << 24) | ((uint32_t)req_frame[2] << 16) |
                  ((uint32_t)req_frame[3] << 8) | (uint32_t)req_frame[4];
     req2.Clear();
@@ -260,6 +269,7 @@ int main() {
   }
   t0 = now_ns();
   for (uint64_t it = 0; it < stream_iters; ++it) {
+    clobber_mem(stream_buf.data());
     const unsigned char* p = stream_buf.data();
     const unsigned char* end = p + stream_buf.size();
     while (p + 5 <= end) {
@@ -277,6 +287,7 @@ int main() {
   report("stream_100_messages", stream_iters, t1 - t0);
 
   g_sink ^= chk;
+  printf("checksum %llu\n", (unsigned long long)chk);
   google::protobuf::ShutdownProtobufLibrary();
   return 0;
 }

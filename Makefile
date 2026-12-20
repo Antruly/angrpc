@@ -6,8 +6,8 @@ PROTOBUF_DIR ?= /home/zwy/projects/wsrpc-refs/protobuf
 PROTOC ?= $(PROTOBUF_DIR)/usr/bin/protoc
 PROTO_LIB := $(PROTOBUF_DIR)/usr/lib/x86_64-linux-gnu
 PROTO_PY := $(PROTOBUF_DIR)/usr/lib/python3/dist-packages
-CC ?= clang
-CXX ?= clang++
+CC := clang
+CXX := clang++
 PYTHON ?= /usr/bin/python3.12
 
 export ANLANG_INCLUDE_PATH := $(ANLANG_STD)
@@ -72,19 +72,19 @@ fmt: prepare
 	done
 
 logic-test: build
-	ulimit -v 4194304; ./$(BUILD)/logic_test
-	ulimit -v 4194304; ./$(BUILD)/logic_pb_test
+	ulimit -S -v 4194304 2>/dev/null || true; ./$(BUILD)/logic_test
+	ulimit -S -v 4194304 2>/dev/null || true; ./$(BUILD)/logic_pb_test
 
 pb-test: build schemas
-	ulimit -v 4194304; $(PYTHON) tests/pb_test.py
+	ulimit -S -v 4194304 2>/dev/null || true; $(PYTHON) tests/pb_test.py
 
 grpc-test: build schemas
-	ulimit -v 4194304; $(PYTHON) tests/grpc_test.py
+	ulimit -S -v 4194304 2>/dev/null || true; $(PYTHON) tests/grpc_test.py
 
 test: logic-test pb-test grpc-test
 
 bench: build build-bench
-	ulimit -v 4194304; $(PYTHON) tests/bench/run_bench.py
+	./tests/bench/run_bench.sh
 
 clean:
 	rm -rf $(BUILD)
