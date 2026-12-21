@@ -56,6 +56,10 @@ def main():
     names = [t[0] for t in TOOLS]
     samples = {}
     meta = {}
+    try:
+        load_before = open("/proc/loadavg").read().strip()
+    except OSError:
+        load_before = "unknown"
     for rep in range(repeats):
         for r in range(rounds):
             seq = names if (r + rep) % 2 == 0 else list(reversed(names))
@@ -65,8 +69,24 @@ def main():
                 for n, iters in order:
                     meta[n] = iters
                     samples.setdefault(n, {}).setdefault(name, []).append(res[n])
+    try:
+        load_after = open("/proc/loadavg").read().strip()
+    except OSError:
+        load_after = "unknown"
+    raw_dir = os.environ.get("BENCH_RAW_DIR")
+    if raw_dir:
+        os.makedirs(raw_dir, exist_ok=True)
+        with open(os.path.join(raw_dir, "main_bench_raw.tsv"), "w") as f:
+            f.write("entry\ttool\titers\tns_per_op_samples\n")
+            for n in meta:
+                for tool in names:
+                    vals = samples.get(n, {}).get(tool, [])
+                    if vals:
+                        f.write("%s\t%s\t%d\t%s\n" % (
+                            n, tool, meta[n], ",".join("%.6f" % v for v in vals)))
     print("Runs: %d x %d alternating rounds = %d samples per tool/entry "
-          "(median / min ns per entry, taskset -c 0)" % (repeats, rounds, repeats * rounds))
+          "(median / min ns per entry, taskset -c 0); host load before %s / after %s"
+          % (repeats, rounds, repeats * rounds, load_before, load_after))
     print()
     print("| entry | iters | libprotobuf C++ (ns) | angrpc native (ns) | angrpc baseline (ns) | C++/angrpc native | C++/angrpc baseline |")
     print("| --- | ---: | ---: | ---: | ---: | ---: | ---: |")

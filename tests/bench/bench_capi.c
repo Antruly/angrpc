@@ -7,6 +7,21 @@
 #define _POSIX_C_SOURCE 200809L
 #include "angrpc.h"
 
+/* Empty cross-library call-boundary floor (libbench_callfloor.so). */
+int64_t floor_field_put_int32(uint8_t *out, size_t cap, uint32_t field,
+                              int32_t value, size_t *out_len);
+int64_t floor_frame_encode(const uint8_t *msg, size_t msg_len, size_t max_msg,
+                           uint8_t *out, size_t cap, size_t *out_len);
+int64_t floor_parse_unary_body(const uint8_t *body, size_t len, size_t max_msg,
+                               uint8_t *out, size_t cap, size_t *out_len,
+                               int64_t *fail_status);
+int64_t floor_field_get_int32(const uint8_t *data, size_t len, uint32_t field,
+                              int32_t *out_value, bool *out_found);
+int64_t floor_varint_put(uint64_t value, uint8_t *out, size_t cap,
+                         size_t *out_len);
+int64_t floor_varint_get(const uint8_t *data, size_t len, uint64_t *out_value,
+                         uint64_t *out_consumed);
+
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
@@ -234,6 +249,55 @@ int main(void) {
         }
     }
 
+    /* Call-boundary floor: the same exported call sequence with empty bodies. */
+    {
+        uint64_t t0 = now_ns();
+        for (uint64_t i = 0; i < iters_small; i++) {
+            size_t n = 0, n2 = 0, flen = 0;
+            sink += (uint64_t)floor_field_put_int32(msg, sizeof(msg), 1, 3, &n);
+            sink += (uint64_t)floor_field_put_int32(msg + n, sizeof(msg) - n, 2, 4, &n2);
+            sink += (uint64_t)floor_frame_encode(msg, n + n2, ANGRPC_DEFAULT_MAX_MESSAGE,
+                                                 frame, sizeof(frame), &flen);
+        }
+        report("floor_sum_encode", iters_small, now_ns() - t0);
+        t0 = now_ns();
+        for (uint64_t i = 0; i < iters_small; i++) {
+            size_t blen = 0, flen = 0, used = 0;
+            int64_t fail = -1;
+            int32_t a = 0, b = 0;
+            bool fa = false, fb = false;
+            sink += (uint64_t)floor_parse_unary_body(req_frame, sizeof(req_frame),
+                                                     ANGRPC_DEFAULT_MAX_MESSAGE,
+                                                     msg, sizeof(msg), &blen, &fail);
+            sink += (uint64_t)floor_field_get_int32(msg, blen, 1, &a, &fa);
+            sink += (uint64_t)floor_field_get_int32(msg, blen, 2, &b, &fb);
+            sink += (uint64_t)floor_field_put_int32(msg, sizeof(msg), 1, a + b, &flen);
+            sink += (uint64_t)floor_frame_encode(msg, flen, ANGRPC_DEFAULT_MAX_MESSAGE,
+                                                 frame, sizeof(frame), &used);
+        }
+        report("floor_sum_roundtrip", iters_small, now_ns() - t0);
+    }
+
+    /* Raw same-size memcpy floor for the large frame lanes. */
+    {
+        memset(big_in, 0x5A, sizeof(big_in));
+        static const size_t sizes[] = {64u * 1024u, 1024u * 1024u};
+        static const char *names[] = {"64k", "1m"};
+        static const uint64_t iters64[] = {5000, 300};
+        for (size_t k = 0; k < 2; k++) {
+            size_t payload = sizes[k];
+            uint64_t iters = iters64[k];
+            char name[80];
+            snprintf(name, sizeof(name), "raw_memcpy_large_%s", names[k]);
+            uint64_t t0 = now_ns();
+            for (uint64_t i = 0; i < iters; i++) {
+                memcpy(big_out, big_in, payload);
+                sink += big_out[payload - 1];
+            }
+            report(name, iters, now_ns() - t0);
+        }
+    }
+
     /* Varint loop. */
     {
         uint64_t t0 = now_ns();
@@ -246,6 +310,16 @@ int main(void) {
             sink += outv;
         }
         report("capi_varint_roundtrip", iters_small, now_ns() - t0);
+        t0 = now_ns();
+        for (uint64_t i = 0; i < iters_small; i++) {
+            uint8_t v[10];
+            size_t n = 0;
+            sink += (uint64_t)floor_varint_put((uint64_t)i * 2654435761ull,
+                                               v, sizeof(v), &n);
+            uint64_t outv = 0, used = 0;
+            sink += (uint64_t)floor_varint_get(v, n, &outv, &used);
+        }
+        report("floor_varint_roundtrip", iters_small, now_ns() - t0);
         t0 = now_ns();
         for (uint64_t i = 0; i < iters_small; i++) {
             uint8_t v[10];

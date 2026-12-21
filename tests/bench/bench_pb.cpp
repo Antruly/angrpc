@@ -193,6 +193,78 @@ int main() {
   t1 = now_ns();
   report("framing_decode", frame_iters, t1 - t0);
 
+  // Fair validated single-frame check: same call shape as the angrpc loop
+  // (off = 0, len = str.len(frame) = runtime total), with bounds/header/flag/
+  // declared-fit validation and a checked payload-byte tap; total is runtime
+  // opaque and barred from being hoisted so the validation work stays inside
+  // the loop. The trivial framing_decode above performs no validation and
+  // reads frame[5] unchecked.
+  {
+    volatile size_t vtotal = 7;
+    size_t total = vtotal;
+    const size_t off = 0;
+    for (int i = 0; i < 2000; ++i) {
+      uint64_t pk = ((uint64_t)frame[0] << 32) |
+                    (((uint32_t)frame[1] << 24) | ((uint32_t)frame[2] << 16) |
+                     ((uint32_t)frame[3] << 8) | (uint32_t)frame[4]);
+      chk ^= pk + frame[5];
+    }
+    t0 = now_ns();
+    for (uint64_t i = 0; i < frame_iters; ++i) {
+      clobber_mem(frame);
+      __asm__ __volatile__("" : "+r"(total));
+      size_t len = total;
+      uint64_t pk;
+      if (off > total || len > total - off) {
+        pk = (uint64_t)-1 << 40;
+      } else if (len < 5) {
+        pk = (uint64_t)-4 << 40;
+      } else {
+        uint8_t flag = frame[off];
+        uint32_t n = ((uint32_t)frame[off + 1] << 24) |
+                     ((uint32_t)frame[off + 2] << 16) |
+                     ((uint32_t)frame[off + 3] << 8) |
+                     (uint32_t)frame[off + 4];
+        if (flag > 1) {
+          pk = (uint64_t)-7 << 40;
+        } else if ((uint64_t)n > len - 5) {
+          pk = (uint64_t)-4 << 40;
+        } else {
+          pk = ((uint64_t)flag << 32) | n;
+        }
+      }
+      uint8_t pb = (off + 5 < total) ? frame[off + 5] : 0;
+      chk ^= pk + pb;
+    }
+    t1 = now_ns();
+    report("framing_decode_checked", frame_iters, t1 - t0);
+  }
+
+  // Raw same-size memcpy floor for the large encode lanes (diagnostic only).
+  {
+    std::vector<char> src(1024 * 1024), dst(1024 * 1024);
+    for (size_t i = 0; i < src.size(); ++i) src[i] = (char)(i & 0xff);
+    const size_t sizes[2] = {65536, 1048576};
+    const uint64_t iters[2] = {2000, 200};
+    const char* names[2] = {"raw_memcpy_64k", "raw_memcpy_1m"};
+    for (int k = 0; k < 2; ++k) {
+      size_t sz = sizes[k];
+      for (int i = 0; i < 50; ++i) {
+        clobber_mem(src.data());
+        memcpy(dst.data(), src.data(), sz);
+        chk += (unsigned char)dst[0];
+      }
+      t0 = now_ns();
+      for (uint64_t i = 0; i < iters[k]; ++i) {
+        clobber_mem(src.data());
+        memcpy(dst.data(), src.data(), sz);
+        chk += (unsigned char)dst[0];
+      }
+      t1 = now_ns();
+      report(names[k], iters[k], t1 - t0);
+    }
+  }
+
   // Unary protobuf+framing reference (headers/trailers not included in C++).
   benchmark::SumRequest req;
   req.set_a(1);

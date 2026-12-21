@@ -58,6 +58,14 @@ def main():
                 meta[name] = iters
                 samples.setdefault(name, []).append(ns / iters)
     load_after = loadavg()
+    raw_dir = os.environ.get("BENCH_RAW_DIR")
+    if raw_dir:
+        os.makedirs(raw_dir, exist_ok=True)
+        with open(os.path.join(raw_dir, "full_bench_raw.tsv"), "w") as f:
+            f.write("entry\titers\tns_per_op_samples\n")
+            for name, vals in samples.items():
+                f.write(f"{name}\t{meta[name]}\t"
+                        + ",".join(f"{v:.6f}" for v in vals) + "\n")
     print(f"Runs: {repeats} x {rounds} alternating passes = "
           f"{repeats * rounds} samples/entry; taskset -c 0; "
           f"host load before {load_before} / after {load_after}")

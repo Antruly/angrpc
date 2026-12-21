@@ -7,6 +7,8 @@
 #include "angrpc_transport.h"
 
 #include <cstdint>
+#include <openssl/ssl.h>
+#include <openssl/err.h>
 #include <cstdio>
 #include <cstring>
 #include <functional>
@@ -196,11 +198,174 @@ static std::string call_trailers(int64_t call) {
     return s;
 }
 
+static bool g_use_tls = false;
+
+struct TlsPump {
+    SSL_CTX *cctx = nullptr;
+    SSL_CTX *sctx = nullptr;
+    SSL *cssl = nullptr;
+    SSL *sssl = nullptr;
+    BIO *c_in = nullptr;
+    BIO *c_out = nullptr;
+    BIO *s_in = nullptr;
+    BIO *s_out = nullptr;
+    bool ok = false;
+};
+
+static int alpn_select_h2(SSL *, const unsigned char **out,
+                          unsigned char *outlen, const unsigned char *in,
+                          unsigned int inlen, void *) {
+    unsigned int i = 0;
+    while (i < inlen) {
+        unsigned int len = in[i];
+        if (i + 1 + len > inlen) break;
+        if (len == 2 && in[i + 1] == 'h' && in[i + 2] == '2') {
+            *out = in + i + 1;
+            *outlen = 2;
+            return SSL_TLSEXT_ERR_OK;
+        }
+        i += 1 + len;
+    }
+    return SSL_TLSEXT_ERR_NOACK;
+}
+
+static bool tls_flush(BIO *from_out, BIO *to_in) {
+    char buf[16384];
+    for (;;) {
+        int n = BIO_read(from_out, buf, (int)sizeof buf);
+        if (n <= 0) break;
+        if (BIO_write(to_in, buf, n) != n) return false;
+    }
+    return true;
+}
+
+static void tls_pump_free(TlsPump *p) {
+    if (!p) return;
+    if (p->cssl) SSL_free(p->cssl);
+    if (p->sssl) SSL_free(p->sssl);
+    if (p->cctx) SSL_CTX_free(p->cctx);
+    if (p->sctx) SSL_CTX_free(p->sctx);
+    delete p;
+}
+
+static TlsPump *tls_pump_new() {
+    TlsPump *p = new TlsPump();
+    p->cctx = SSL_CTX_new(TLS_client_method());
+    p->sctx = SSL_CTX_new(TLS_server_method());
+    if (!p->cctx || !p->sctx) { tls_pump_free(p); return nullptr; }
+    SSL_CTX_set_min_proto_version(p->cctx, TLS1_3_VERSION);
+    SSL_CTX_set_max_proto_version(p->cctx, TLS1_3_VERSION);
+    SSL_CTX_set_min_proto_version(p->sctx, TLS1_3_VERSION);
+    SSL_CTX_set_max_proto_version(p->sctx, TLS1_3_VERSION);
+    if (SSL_CTX_use_certificate_file(p->sctx, "tests/h2/tls_cert.pem",
+                                     SSL_FILETYPE_PEM) != 1 ||
+        SSL_CTX_use_PrivateKey_file(p->sctx, "tests/h2/tls_key.pem",
+                                    SSL_FILETYPE_PEM) != 1 ||
+        SSL_CTX_check_private_key(p->sctx) != 1) {
+        tls_pump_free(p);
+        return nullptr;
+    }
+    if (SSL_CTX_load_verify_locations(p->cctx, "tests/h2/tls_cert.pem",
+                                      nullptr) != 1) {
+        tls_pump_free(p);
+        return nullptr;
+    }
+    SSL_CTX_set_verify(p->cctx, SSL_VERIFY_PEER, nullptr);
+    SSL_CTX_set_alpn_select_cb(p->sctx, alpn_select_h2, nullptr);
+    static const unsigned char alpn[] = {2, 'h', '2'};
+    SSL_CTX_set_alpn_protos(p->cctx, alpn, sizeof alpn);
+    p->cssl = SSL_new(p->cctx);
+    p->sssl = SSL_new(p->sctx);
+    if (!p->cssl || !p->sssl) { tls_pump_free(p); return nullptr; }
+    SSL_set1_host(p->cssl, "localhost");
+    p->c_in = BIO_new(BIO_s_mem());
+    p->c_out = BIO_new(BIO_s_mem());
+    p->s_in = BIO_new(BIO_s_mem());
+    p->s_out = BIO_new(BIO_s_mem());
+    if (!p->c_in || !p->c_out || !p->s_in || !p->s_out) {
+        tls_pump_free(p);
+        return nullptr;
+    }
+    SSL_set_bio(p->cssl, p->c_in, p->c_out);
+    SSL_set_bio(p->sssl, p->s_in, p->s_out);
+    SSL_set_connect_state(p->cssl);
+    SSL_set_accept_state(p->sssl);
+    for (int i = 0; i < 64; i++) {
+        int r1 = SSL_do_handshake(p->cssl);
+        int e1 = r1 <= 0 ? SSL_get_error(p->cssl, r1) : SSL_ERROR_NONE;
+        if (!tls_flush(p->c_out, p->s_in)) { tls_pump_free(p); return nullptr; }
+        int r2 = SSL_do_handshake(p->sssl);
+        int e2 = r2 <= 0 ? SSL_get_error(p->sssl, r2) : SSL_ERROR_NONE;
+        if (!tls_flush(p->s_out, p->c_in)) { tls_pump_free(p); return nullptr; }
+        if (r1 == 1 && r2 == 1) break;
+        if ((r1 <= 0 && e1 != SSL_ERROR_WANT_READ && e1 != SSL_ERROR_WANT_WRITE) ||
+            (r2 <= 0 && e2 != SSL_ERROR_WANT_READ && e2 != SSL_ERROR_WANT_WRITE)) {
+            tls_pump_free(p);
+            return nullptr;
+        }
+    }
+    if (!SSL_is_init_finished(p->cssl) || !SSL_is_init_finished(p->sssl) ||
+        SSL_get_verify_result(p->cssl) != X509_V_OK ||
+        SSL_version(p->cssl) != TLS1_3_VERSION) {
+        tls_pump_free(p);
+        return nullptr;
+    }
+    const unsigned char *sel = nullptr;
+    unsigned int sellen = 0;
+    SSL_get0_alpn_selected(p->cssl, &sel, &sellen);
+    if (!(sellen == 2 && sel && sel[0] == 'h' && sel[1] == '2')) {
+        tls_pump_free(p);
+        return nullptr;
+    }
+    p->ok = true;
+    return p;
+}
+
+static bool tls_transfer(TlsPump *p, bool c2s, const std::vector<uint8_t> &plain,
+                         std::vector<uint8_t> *out) {
+    out->clear();
+    if (plain.empty()) return true;
+    SSL *from = c2s ? p->cssl : p->sssl;
+    SSL *to = c2s ? p->sssl : p->cssl;
+    BIO *from_out = c2s ? p->c_out : p->s_out;
+    BIO *from_in = c2s ? p->c_in : p->s_in;
+    BIO *to_in = c2s ? p->s_in : p->c_in;
+    (void)from_in;
+    size_t off = 0;
+    while (off < plain.size()) {
+        int w = SSL_write(from, plain.data() + off, (int)(plain.size() - off));
+        if (w <= 0) {
+            int e = SSL_get_error(from, w);
+            if (e == SSL_ERROR_WANT_READ || e == SSL_ERROR_WANT_WRITE) continue;
+            return false;
+        }
+        off += (size_t)w;
+        if (!tls_flush(from_out, to_in)) return false;
+    }
+    for (int guard = 0; guard < 1024 && out->size() < plain.size(); guard++) {
+        uint8_t buf[16384];
+        int r = SSL_read(to, buf, (int)sizeof buf);
+        if (r > 0) {
+            out->insert(out->end(), buf, buf + r);
+            continue;
+        }
+        int e = SSL_get_error(to, r);
+        if (e == SSL_ERROR_WANT_READ) {
+            if (!tls_flush(from_out, to_in)) return false;
+            if (BIO_ctrl_pending(to_in) == 0) break;
+            continue;
+        }
+        return false;
+    }
+    return out->size() == plain.size() && memcmp(out->data(), plain.data(), plain.size()) == 0;
+}
+
 struct Endpoints {
     angrpc_transport *client_tp = nullptr;
     angrpc_transport *server_tp = nullptr;
     angrpc_grpc_client client = 0;
     angrpc_grpc_server server = 0;
+    TlsPump *tls = nullptr;
     bool ok = false;
 };
 
@@ -232,6 +397,10 @@ static Endpoints make_endpoints(uint64_t window = 0, uint64_t frame = 0,
           "method type EchoSum");
     CHECK(angrpc_grpc_client_start(e.client) == 0, "client start");
     CHECK(angrpc_grpc_server_start(e.server) == 0, "server start");
+    if (g_use_tls) {
+        e.tls = tls_pump_new();
+        CHECK(e.tls != nullptr && e.tls->ok, "TLS 1.3 handshake + ALPN h2 + cert verify");
+    }
     e.ok = true;
     return e;
 }
@@ -241,10 +410,12 @@ static void destroy_endpoints(Endpoints *e) {
     if (e->server) angrpc_grpc_server_free(e->server);
     if (e->client_tp) angrpc_transport_free(e->client_tp);
     if (e->server_tp) angrpc_transport_free(e->server_tp);
+    if (e->tls) tls_pump_free(e->tls);
     e->client = 0;
     e->server = 0;
     e->client_tp = nullptr;
     e->server_tp = nullptr;
+    e->tls = nullptr;
 }
 
 static int drain_all_client(Endpoints &e, std::vector<uint8_t> *out) {
@@ -282,7 +453,12 @@ static int drain_all_server(Endpoints &e, std::vector<uint8_t> *out) {
 static bool exchange_once(Endpoints &e, uint8_t *buf) {
     bool moved = false;
     std::vector<uint8_t> bytes;
+    std::vector<uint8_t> wire;
     drain_all_client(e, &bytes);
+    if (!bytes.empty() && e.tls) {
+        CHECK(tls_transfer(e.tls, true, bytes, &wire), "TLS client->server records");
+        bytes.swap(wire);
+    }
     size_t pos = 0;
     while (pos < bytes.size()) {
         size_t take = std::min<size_t>(16384, bytes.size() - pos);
@@ -292,6 +468,10 @@ static bool exchange_once(Endpoints &e, uint8_t *buf) {
         moved = true;
     }
     drain_all_server(e, &bytes);
+    if (!bytes.empty() && e.tls) {
+        CHECK(tls_transfer(e.tls, false, bytes, &wire), "TLS server->client records");
+        bytes.swap(wire);
+    }
     pos = 0;
     while (pos < bytes.size()) {
         size_t take = std::min<size_t>(16384, bytes.size() - pos);
@@ -921,14 +1101,18 @@ static void test_multiplexing_and_ping_fixed() {
 }
 
 int main() {
-    test_unary_metadata_compression();
-    test_trailers_only_error_details();
-    test_client_and_server_streaming();
-    test_bidi_interleaving();
-    test_request_gzip_response_deflate();
-    test_deadline_and_cancel();
-    test_large_message_flow_control();
-    test_multiplexing_and_ping_fixed();
-    std::printf("h2_e2e: %d checks, %d failures\n", g_checks, g_failures);
+    for (int pass = 0; pass < 2; pass++) {
+        g_use_tls = (pass == 1);
+        test_unary_metadata_compression();
+        test_trailers_only_error_details();
+        test_client_and_server_streaming();
+        test_bidi_interleaving();
+        test_request_gzip_response_deflate();
+        test_deadline_and_cancel();
+        test_large_message_flow_control();
+        test_multiplexing_and_ping_fixed();
+    }
+    std::printf("h2_e2e: %d checks, %d failures (in-memory h2c + TLS 1.3/ALPN h2 pump)\n",
+                g_checks, g_failures);
     return g_failures ? 1 : 0;
 }

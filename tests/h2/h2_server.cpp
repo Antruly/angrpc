@@ -18,6 +18,8 @@
 #include <string>
 #include <sys/socket.h>
 #include <unistd.h>
+#include <openssl/ssl.h>
+#include <openssl/err.h>
 #include <unordered_set>
 #include <vector>
 
@@ -100,9 +102,15 @@ static std::string event_data(int64_t call, uint64_t idx) {
     return s;
 }
 
-static bool write_all(int fd, const uint8_t *p, size_t n) {
+struct Conn {
+    int fd = -1;
+    SSL *ssl = nullptr;
+};
+
+static bool write_all(Conn *c, const uint8_t *p, size_t n) {
     while (n > 0) {
-        ssize_t w = ::write(fd, p, n);
+        ssize_t w = c->ssl ? SSL_write(c->ssl, p, (int)n)
+                           : ::write(c->fd, p, n);
         if (w <= 0) return false;
         p += w;
         n -= (size_t)w;
@@ -110,7 +118,16 @@ static bool write_all(int fd, const uint8_t *p, size_t n) {
     return true;
 }
 
-static int handle_connection(int cfd) {
+static ssize_t read_some(Conn *c, uint8_t *buf, size_t cap) {
+    if (c->ssl) {
+        int r = SSL_read(c->ssl, buf, (int)cap);
+        return r;
+    }
+    return ::read(c->fd, buf, cap);
+}
+
+static int handle_connection(Conn *conn) {
+    int cfd = conn->fd;
     angrpc_transport_options opt{};
     angrpc_transport *tp = nullptr;
     if (angrpc_transport_anhttp2_create(1, &opt, &tp) != 0) return -1;
@@ -135,7 +152,7 @@ static int handle_connection(int cfd) {
             if (angrpc_grpc_server_drain(srv, tmp.data(), tmp.size(), &got) != 0 ||
                 got == 0)
                 break;
-            if (!write_all(cfd, tmp.data(), got)) return false;
+            if (!write_all(conn, tmp.data(), got)) return false;
             if (got < need) break;
         }
         (void)buf;
@@ -226,14 +243,14 @@ static int handle_connection(int cfd) {
         if (pfd.revents & (POLLHUP | POLLERR)) {
             // drain remaining once before exit
             uint8_t tmp[4096];
-            ssize_t n = ::read(cfd, tmp, sizeof tmp);
+            ssize_t n = read_some(conn, tmp, sizeof tmp);
             if (n <= 0) break;
             size_t used = 0;
             angrpc_grpc_server_feed(srv, tmp, (size_t)n, &used);
             continue;
         }
         uint8_t buf[16384];
-        ssize_t n = ::read(cfd, buf, sizeof buf);
+        ssize_t n = read_some(conn, buf, sizeof buf);
         if (n <= 0) break;
         size_t pos = 0;
         while (pos < (size_t)n) {
@@ -255,9 +272,46 @@ done_conn:
     return 0;
 }
 
+static int h2_alpn_select(SSL *, const unsigned char **out,
+                          unsigned char *outlen, const unsigned char *in,
+                          unsigned int inlen, void *) {
+    unsigned int i = 0;
+    while (i < inlen) {
+        unsigned int len = in[i];
+        if (i + 1 + len > inlen) break;
+        if (len == 2 && in[i + 1] == 'h' && in[i + 2] == '2') {
+            *out = in + i + 1;
+            *outlen = 2;
+            return SSL_TLSEXT_ERR_OK;
+        }
+        i += 1 + len;
+    }
+    return SSL_TLSEXT_ERR_NOACK;
+}
+
 int main(int argc, char **argv) {
     uint16_t port = 0;
     if (argc > 1) port = (uint16_t)std::atoi(argv[1]);
+    const char *cert_path = nullptr;
+    const char *key_path = nullptr;
+    for (int i = 2; i + 2 < argc; i++) {
+        if (std::strcmp(argv[i], "--tls") == 0) {
+            cert_path = argv[i + 1];
+            key_path = argv[i + 2];
+        }
+    }
+    SSL_CTX *sctx = nullptr;
+    if (cert_path && key_path) {
+        sctx = SSL_CTX_new(TLS_server_method());
+        if (!sctx ||
+            SSL_CTX_use_certificate_file(sctx, cert_path, SSL_FILETYPE_PEM) != 1 ||
+            SSL_CTX_use_PrivateKey_file(sctx, key_path, SSL_FILETYPE_PEM) != 1 ||
+            SSL_CTX_check_private_key(sctx) != 1) {
+            std::fprintf(stderr, "tls setup failed\n");
+            return 1;
+        }
+        SSL_CTX_set_alpn_select_cb(sctx, h2_alpn_select, nullptr);
+    }
     std::signal(SIGPIPE, SIG_IGN);
     int lfd = ::socket(AF_INET, SOCK_STREAM, 0);
     if (lfd < 0) { std::perror("socket"); return 1; }
@@ -288,10 +342,27 @@ int main(int argc, char **argv) {
         if (pr <= 0) break;
         int cfd = ::accept(lfd, nullptr, nullptr);
         if (cfd < 0) break;
-        handle_connection(cfd);
+        Conn conn;
+        conn.fd = cfd;
+        if (sctx) {
+            conn.ssl = SSL_new(sctx);
+            if (!conn.ssl) { ::close(cfd); break; }
+            SSL_set_fd(conn.ssl, cfd);
+            if (SSL_accept(conn.ssl) != 1) {
+                SSL_free(conn.ssl);
+                ::close(cfd);
+                continue;
+            }
+        }
+        handle_connection(&conn);
+        if (conn.ssl) {
+            SSL_shutdown(conn.ssl);
+            SSL_free(conn.ssl);
+        }
         ::close(cfd);
         handled++;
     }
     ::close(lfd);
+    if (sctx) SSL_CTX_free(sctx);
     return 0;
 }

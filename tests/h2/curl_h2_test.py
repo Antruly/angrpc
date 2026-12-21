@@ -148,6 +148,84 @@ def main():
             _, err = srv.communicate()
         if err.strip():
             print("server stderr:", err.strip()[:500])
+
+    # TLS 1.2/1.3 + ALPN h2 over a real loopback TCP socket (self-signed test
+    # certificate; curl verifies HTTP/2 negotiation over TLS). Independent peer
+    # remains curl/nghttp2, not a gRPC implementation.
+    tls_srv = subprocess.Popen([
+        str(SERVER), "0", "--tls", str(ROOT / "tests" / "h2" / "tls_cert.pem"),
+        str(ROOT / "tests" / "h2" / "tls_key.pem"),
+    ], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    try:
+        line = tls_srv.stdout.readline().strip()
+        if not line.startswith("PORT "):
+            sys.exit(f"TLS server did not report PORT: {line!r} "
+                     f"stderr={tls_srv.stderr.read()}")
+        tport = int(line.split()[1])
+        with tempfile.TemporaryDirectory(prefix="curl_h2_tls_") as td:
+            tdir = Path(td)
+            req = tdir / "getsum.bin"
+            out = tdir / "getsum.out"
+            req.write_bytes(make_frame(b"\x08\x03\x10\x04"))
+            proc = subprocess.run([
+                "curl", "-sS", "-k", "--http2", "-D", "-", "-o", str(out),
+                "-X", "POST", "-H", "content-type: application/grpc",
+                "-H", "te: trailers", "--data-binary", "@" + str(req),
+                f"https://127.0.0.1:{tport}/benchmark.BenchmarkService/GetSum",
+            ], capture_output=True, timeout=20)
+            ok(proc.returncode == 0, f"curl TLS GetSum exit {proc.returncode}: {proc.stderr[:200]!r}")
+            hdrs = headers_of(proc.stdout)
+            ok(any(h.startswith("http/2 200") for h in hdrs),
+               f"TLS GetSum HTTP/2 200: {hdrs[:3]}")
+            ok("content-type: application/grpc+proto" in hdrs, "TLS GetSum content-type")
+            ok("x-server: angrpc" in hdrs, "TLS GetSum x-server header")
+            ok("grpc-status: 0" in hdrs, "TLS GetSum grpc-status trailer")
+            ok("x-tail: ok" in hdrs, "TLS GetSum x-tail trailer")
+            ok(out.read_bytes() == make_frame(b"\x08\x07"),
+               f"TLS GetSum raw frame {out.read_bytes().hex()}")
+
+            payload = bytes((i * 41) & 0xFF for i in range(100000))
+            frm = make_frame(payload)
+            req2 = tdir / "echo.bin"
+            out2 = tdir / "echo.out"
+            req2.write_bytes(frm)
+            proc = subprocess.run([
+                "curl", "-sS", "-k", "--http2", "-D", "-", "-o", str(out2),
+                "-X", "POST", "-H", "content-type: application/grpc",
+                "-H", "te: trailers", "--data-binary", "@" + str(req2),
+                f"https://127.0.0.1:{tport}/test.Echo/Echo",
+            ], capture_output=True, timeout=30)
+            ok(proc.returncode == 0, f"curl TLS Echo exit {proc.returncode}: {proc.stderr[:200]!r}")
+            hdrs2 = headers_of(proc.stdout)
+            ok(any(h.startswith("http/2 200") for h in hdrs2), "TLS Echo HTTP/2 200")
+            ok("grpc-status: 0" in hdrs2, "TLS Echo grpc-status trailer")
+            got = out2.read_bytes()
+            ok(len(got) == len(frm) and got == frm,
+               f"TLS Echo 100000-byte frame equality ({len(got)} vs {len(frm)})")
+
+            req3 = tdir / "err.bin"
+            out3 = tdir / "err.out"
+            req3.write_bytes(make_frame(b"\x08\x01\x10\x02"))
+            proc = subprocess.run([
+                "curl", "-sS", "-k", "--http2", "-D", "-", "-o", str(out3),
+                "-X", "POST", "-H", "content-type: application/grpc",
+                "-H", "te: trailers", "--data-binary", "@" + str(req3),
+                f"https://127.0.0.1:{tport}/test.Error/Error",
+            ], capture_output=True, timeout=20)
+            ok(proc.returncode == 0, f"curl TLS Error exit {proc.returncode}")
+            hdrs3 = headers_of(proc.stdout)
+            ok(any(h.startswith("http/2 200") for h in hdrs3), "TLS Error HTTP/2 200")
+            ok("grpc-status: 5" in hdrs3, "TLS Error grpc-status 5")
+            ok(out3.read_bytes() == b"", "TLS Error trailers-only empty body")
+    finally:
+        tls_srv.terminate()
+        try:
+            _, err = tls_srv.communicate(timeout=5)
+        except subprocess.TimeoutExpired:
+            tls_srv.kill()
+            _, err = tls_srv.communicate()
+        if err.strip():
+            print("TLS server stderr:", err.strip()[:500])
     print(f"curl_h2_test: {STATS['checks']} checks, {len(STATS['failures'])} failures")
     return 1 if STATS["failures"] else 0
 

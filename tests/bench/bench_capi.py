@@ -51,6 +51,14 @@ def main():
         load_after = open("/proc/loadavg").read().strip()
     except OSError:
         load_after = "unknown"
+    raw_dir = os.environ.get("BENCH_RAW_DIR")
+    if raw_dir:
+        os.makedirs(raw_dir, exist_ok=True)
+        with open(os.path.join(raw_dir, "capi_bench_raw.tsv"), "w") as f:
+            f.write("entry\titers\tns_per_op_samples\n")
+            for name, vals in samples.items():
+                f.write(f"{name}\t{iters[name]}\t"
+                        + ",".join(f"{v:.6f}" for v in vals) + "\n")
     print(f"Runs: {repeats} x {rounds} = {repeats * rounds} samples/entry, median / min ns per op "
           f"({'taskset -c 0' if pin else 'unpinned'}); host load before {load_before} / after {load_after}; "
           f"angrpc C ABI vs minimal C reference")
@@ -76,6 +84,24 @@ def main():
         if ref in samples:
             ratio = f"{statistics.median(samples[ref]) / med:.2f}x"
         print(f"| {name} | {iters[name]} | {med:.2f} | {mn:.2f} | {ratio} |")
+    diag = [
+        ("raw_memcpy_large_64k", "copy floor 64 KiB memcpy"),
+        ("raw_memcpy_large_1m", "copy floor 1 MiB memcpy"),
+        ("floor_sum_encode", "3 empty exported calls (put,put,frame)"),
+        ("floor_sum_roundtrip", "5 empty exported calls (parse,get,get,put,frame)"),
+        ("floor_varint_roundtrip", "2 empty exported calls (put,get)"),
+    ]
+    print()
+    print("Diagnostic floor lanes (no reference ratio):")
+    print()
+    print("| lane | iters | median ns/op | min ns/op | meaning |")
+    print("| --- | ---: | ---: | ---: | --- |")
+    for name, meaning in diag:
+        vals = samples.get(name)
+        if not vals:
+            continue
+        print(f"| {name} | {iters[name]} | {statistics.median(vals):.2f} | "
+              f"{min(vals):.2f} | {meaning} |")
     missing = [n for pair in order for n in pair if n not in samples]
     if missing:
         print(f"missing entries: {', '.join(missing)}", file=sys.stderr)

@@ -125,12 +125,12 @@ $(BUILD)/libangrpc_transport.so: $(TRANSPORT_SRC) include/angrpc_transport.h inc
 H2_SERVER_BIN := $(BUILD)/h2_server
 $(H2_SERVER_BIN): tests/h2/h2_server.cpp $(BUILD)/libangrpc_transport.so $(BUILD)/libangrpc.so include/angrpc.h include/angrpc_h2.h include/angrpc_transport.h | prepare
 	$(CXX) -O2 -std=c++17 -Iinclude tests/h2/h2_server.cpp \
-		-L$(BUILD) -langrpc_transport -langrpc -Wl,-rpath,'$$ORIGIN' -o $@
+		-L$(BUILD) -langrpc_transport -langrpc -lssl -lcrypto -Wl,-rpath,'$$ORIGIN' -o $@
 
 H2_BIN := $(BUILD)/h2_e2e
 $(H2_BIN): tests/h2/h2_e2e.cpp $(BUILD)/libangrpc_transport.so $(BUILD)/libangrpc.so include/angrpc.h include/angrpc_h2.h include/angrpc_transport.h | prepare
 	$(CXX) -O2 -std=c++17 -Iinclude tests/h2/h2_e2e.cpp \
-		-L$(BUILD) -langrpc_transport -langrpc -Wl,-rpath,'$$ORIGIN' -o $@
+		-L$(BUILD) -langrpc_transport -langrpc -lssl -lcrypto -Wl,-rpath,'$$ORIGIN' -o $@
 
 h2-test: $(H2_BIN) $(H2_SERVER_BIN) schemas
 	ulimit -S -v 2000000 2>/dev/null || true; timeout 120 ./$(H2_BIN)
@@ -150,9 +150,12 @@ bench: build build-bench
 bench-capi: lib $(BUILD)/bench_capi
 	ulimit -S -v 2000000 2>/dev/null || true; timeout 120 $(PYTHON) tests/bench/bench_capi.py
 
-$(BUILD)/bench_capi: include/angrpc.h tests/bench/bench_capi.c $(BUILD)/libangrpc.so
+$(BUILD)/libbench_callfloor.so: tests/bench/capi_callfloor.c | prepare
+	$(CC) -std=c11 -O3 -march=native -fPIC -shared tests/bench/capi_callfloor.c -o $@
+
+$(BUILD)/bench_capi: include/angrpc.h tests/bench/bench_capi.c $(BUILD)/libangrpc.so $(BUILD)/libbench_callfloor.so
 	$(CC) -std=c11 -O3 -march=native -Iinclude tests/bench/bench_capi.c \
-		-L$(BUILD) -langrpc -Wl,-rpath,'$$ORIGIN' -o $@
+		-L$(BUILD) -langrpc -lbench_callfloor -Wl,-rpath,'$$ORIGIN' -o $@
 
 clean:
 	rm -rf $(BUILD)
