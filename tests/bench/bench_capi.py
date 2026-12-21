@@ -29,17 +29,31 @@ def run_once(pin: bool):
 def main():
     if not os.path.exists(BIN):
         raise SystemExit(f"missing {BIN}; run `make bench-capi`")
-    repeats = int(os.environ.get("REPEATS", "5"))
+    repeats = int(os.environ.get("REPEATS", "3"))
+    rounds = int(os.environ.get("ROUNDS", "9"))
     pin = os.environ.get("NO_TASKSET", "") == ""
     samples = {}
     iters = {}
-    for _ in range(repeats):
-        res = run_once(pin)
-        for name, (it, ns) in res.items():
-            iters[name] = it
-            samples.setdefault(name, []).append(ns)
-    print(f"Runs: {repeats} repeats, median / min ns per op "
-          f"({'taskset -c 0' if pin else 'unpinned'}); angrpc C ABI vs minimal C reference")
+    try:
+        load_before = open("/proc/loadavg").read().strip()
+    except OSError:
+        load_before = "unknown"
+    for rep in range(repeats):
+        for r in range(rounds):
+            res = run_once(pin)
+            if (r + rep) % 2 == 1:
+                names = list(res.keys())
+                res = {k: res[k] for k in reversed(names)}
+            for name, (it, ns) in res.items():
+                iters[name] = it
+                samples.setdefault(name, []).append(ns)
+    try:
+        load_after = open("/proc/loadavg").read().strip()
+    except OSError:
+        load_after = "unknown"
+    print(f"Runs: {repeats} x {rounds} = {repeats * rounds} samples/entry, median / min ns per op "
+          f"({'taskset -c 0' if pin else 'unpinned'}); host load before {load_before} / after {load_after}; "
+          f"angrpc C ABI vs minimal C reference")
     print()
     print("| entry | iters | median ns/op | min ns/op | ref/angrpc |")
     print("| --- | ---: | ---: | ---: | ---: |")

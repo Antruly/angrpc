@@ -570,3 +570,185 @@ HTTP/2/TLS/server stack).
   include callgrind/Ir tables above (full-bench instruction attribution plus
   isolated C++ reference loops and isolated large-encode drivers) alongside
   the wall-clock median/min from the alternating harness.
+
+## Round 6: full C ABI / H2 adapter benchmarks and remaining floors
+
+Round 6 added the full C ABI, an `libanhttp2` HTTP/2 transport adapter, and
+full-feature benchmarks. All measurements below were run on the shared host
+with `taskset -c 0` and memory limits; historical Round 1–5 numbers above are
+left unchanged. Host load averages are recorded because absolute timings on
+this host drift by 1.5–3× between quiet and loaded periods; ratios and
+minima are the more stable columns.
+
+### Main protocol microbenchmark (3 × 15 alternating rounds)
+
+Command: `REPEATS=3 ROUNDS=15 ./tests/bench/run_bench.sh`. Host load
+`6.90 7.10 6.78` after the run. Median / min ns per operation (45 samples per
+tool/entry):
+
+| entry | iters | libprotobuf C++ (ns) | angrpc native (ns) | angrpc baseline (ns) | C++/native | C++/baseline |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| sumreq_decode | 200000 | 26.7 / 21.9 | 13.6 / 11.3 | 13.7 / 12.0 | 1.97x | 1.95x |
+| sumreq_encode | 200000 | 11.3 / 9.4 | 5.2 / 4.5 | 5.2 / 4.5 | 2.19x | 2.17x |
+| sumreply_decode | 200000 | 20.7 / 18.0 | 8.2 / 7.0 | 8.5 / 7.2 | 2.51x | 2.44x |
+| sumreply_encode | 200000 | 10.7 / 8.6 | 3.6 / 3.1 | 3.7 / 3.2 | 2.93x | 2.85x |
+| large64k_encode | 300 | 1864.5 / 1570.4 | 1802.7 / 1545.5 | 1814.0 / 1569.1 | 1.03x | 1.03x |
+| large64k_decode | 300 | 1918.7 / 1624.7 | 99.5 / 85.3 | 102.7 / 90.7 | 19.29x | 18.68x |
+| large1m_encode | 30 | 40938.8 / 33190.9 | 39644.4 / 32635.2 | 39965.8 / 33377.9 | 1.03x | 1.02x |
+| large1m_decode | 30 | 37855.1 / 31564.6 | 123.5 / 94.4 | 124.9 / 104.9 | 306.52x | 303.16x |
+| framing_encode | 500000 | 1.8 / 1.6 | 1.4 / 1.1 | 1.4 / 1.2 | 1.31x | 1.30x |
+| framing_decode | 500000 | 0.4 / 0.3 | 0.8 / 0.7 | 1.0 / 0.9 | 0.50x | 0.42x |
+| stream_100_messages | 1000 | 3049.9 / 2575.9 | 1793.2 / 1481.5 | 1774.4 / 1523.6 | 1.70x | 1.72x |
+| framing_stream_parse | 500000 | - | 18.9 / 15.9 | 17.3 / 15.0 | - | - |
+| unary_roundtrip | 100000 | - | 175.5 / 149.6 | 178.8 / 159.3 | - | - |
+| timeout_parse | 500000 | - | 4.2 / 3.5 | 3.6 / 3.2 | - | - |
+| status_parse | 200000 | - | 10.1 / 8.6 | 10.0 / 8.9 | - | - |
+
+Changes and status against the ≥1.3× target:
+
+- **Met (≥1.3×):** `sumreq_decode` 1.97×, `sumreq_encode` 2.19×,
+  `sumreply_decode` 2.51×, `sumreply_encode` 2.93×, `stream_100_messages`
+  1.70×, `framing_encode` 1.31× (2-byte fast path now uses unchecked string
+  byte loads after its length check).
+- **Not met — copy floor:** `large64k_encode` 1.03× and `large1m_encode`
+  1.03×. Both libraries perform one payload copy per encode. A same-core
+  standalone copy driver measured median/min 2024.9/1984.2 ns for 64 KiB
+  `memcpy` (32.37/33.03 GB/s), 2003.4/1986.8 ns for 64 KiB `memmove`
+  (32.71/32.99 GB/s), 45924.4/44354.6 ns for 1 MiB `memcpy`
+  (22.83/23.64 GB/s) and 45962.4/44541.2 ns for 1 MiB `memmove`
+  (22.81/23.54 GB/s). Angrpc's 64 KiB encode median 1802.7 ns is at/below
+  the measured median copy floor under this run's load; 1 MiB 39644.4 ns vs
+  libprotobuf 40938.8 ns. Reaching 1.3× would require copying faster than
+  glibc `memcpy`, which is not available through the existing AnLang
+  primitives.
+- **Not met — validation floor:** `framing_decode` 0.50× (0.8 ns median,
+  0.7 ns min vs 0.4/0.3 ns C++). The benchmark's C++ reference is a 6-Ir
+  trivial big-endian header plus byte read with no validation; the AnLang
+  benchmark loop adds a checked `str.byte_at(frame, 5)` (part of the fixed
+  workload) and `grpc_frame_peek` performs bounds, 5-byte length, flag and
+  declared-length validation with two loads and a packed result (14.5 Ir/op
+  for the loop vs 6.0 Ir/op for C++; Round 5 count, code unchanged). An
+  attempted `off == 0` specialized fast path regressed the loop to ~2.1 ns
+  and was reverted. Without removing validation or changing the benchmark
+  workload, the loop floor is ~10–11 Ir/op (~0.55–0.6× at best), so ≥1.3×
+  is unattainable for this entry.
+
+### C ABI microbenchmark (3 × 9 alternating passes)
+
+Command: `REPEATS=3 ROUNDS=9 make bench-capi`. Host load
+`6.92 7.11 6.78` before / `7.16 7.16 6.80` after; 27 samples/entry. Ratio is
+local minimal C reference / angrpc C ABI (<1 means angrpc is slower):
+
+| entry | iters | median ns/op | min ns/op | ref/angrpc | Round 5 median / ratio |
+| --- | ---: | ---: | ---: | ---: | --- |
+| capi_sum_encode | 1,000,000 | 13.85 | 12.30 | 0.19x | 21.18 ns / 0.14x |
+| capi_sum_roundtrip | 1,000,000 | 30.20 | 26.34 | 0.88x | 53.39 ns / 0.58x |
+| capi_frame_encode_large_64k | 5,000 | 2252.50 | 2007.52 | 0.82x | 2515.99 ns / 0.83x |
+| capi_frame_decode_large_64k | 5,000 | 1877.09 | 1686.82 | 0.94x | 2108.77 ns / 0.93x |
+| capi_frame_encode_large_1m | 300 | 45177.41 | 38517.11 | 0.89x | 51815.99 ns / 0.88x |
+| capi_frame_decode_large_1m | 300 | 39692.84 | 34122.16 | 0.99x | 45306.18 ns / 1.01x |
+| capi_varint_roundtrip | 1,000,000 | 18.07 | 15.94 | 0.81x | 22.42 ns / 0.75x |
+
+Round 6 changes in `src/capi.anl`: inline annotations on raw/output/varint
+helpers; one-byte fast path in `field_put_varint`; lean varint field scanners
+with an inlined one-byte-tag/one-byte-varint fast path (else-if wire
+dispatch); direct validated implementations of `angrpc_frame_encode`,
+`frame_decode_common` and `angrpc_parse_unary_body`; `clz_u64`-based varint
+length; and unchecked byte loads in the 2-byte `grpc_frame_encode_to_buffer`
+fast path. `capi_sum_roundtrip` improved 53.4→30.2 ns (0.58→0.88×),
+`capi_sum_encode` 21.2→13.9 ns, `capi_varint_roundtrip` 22.4→18.1 ns.
+
+Remaining C ABI gaps (target ≥1.3× not met; root cause measured):
+- Small-call entries are dominated by the shared-library call boundary plus
+  validated two-stage buffer semantics. Callgrind (inclusive Ir over
+  `build/bench_capi`) gives 31 Ir per `field_put_int32`, 103 Ir per
+  `field_get_int32` (two scans of `08 03 10 04`), 102.5 Ir per small
+  `frame_encode`, 106 Ir per `parse_unary_body`, 85 Ir per `varint_put` and
+  179 Ir per `varint_get` (7-byte values). The C reference inlines the same
+  wire operations with no checks (~3 ns total for sum_encode), so an
+  exported multi-call sequence cannot reach 1.3× even with a near-empty body.
+- Large encode/decode entries are single-copy and at the memory-copy floor
+  (glibc `memcpy` ~2.0 µs/45.9 µs vs angrpc ~2.25 µs/45.2 µs median); the
+  0.82–0.99× band reflects the runtime's AVX2 copy loop vs libc's tuned
+  copy and cannot be improved without a faster copy primitive.
+
+### Full-feature benchmark (3 × 9 alternating passes)
+
+Commands: `make build/bench_full`, `REPEATS=3 ROUNDS=9 make bench-full`.
+Source: `tests/bench/bench_full.cpp` (C ABI call handles + in-memory paired
+`libanhttp2` transports through the adapter). No independent gRPC or HTTP/2
+server is installed on this host, so these are **absolute/internal baselines**,
+not independent reference ratios. Host load `7.31 7.04 6.65` before /
+`7.40 7.07 6.66` after (27 samples/entry). `ops/s` is derived from the median
+per op (`1e9 / median ns`; for `h2_multiplex_8` one op is an 8-call batch).
+
+| entry | iters | median ns/op | min ns/op | ops/s (median) | callgrind Ir/op (inclusive) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| cabi_call_unary | 20000 | 2804.3 | 2379.0 | 356600 | 22,286.8 |
+| cabi_stream_100 | 500 | 48361.4 | 40453.6 | 20678 | 469,094.3 (100-msg batch) |
+| cabi_large64k | 300 | 65493.6 | 57890.5 | 15269 | 159,129.7 |
+| cabi_compress_gzip_4k | 2000 | 59259.8 | 48483.2 | 16875 | 256,617.6 |
+| cabi_decompress_gzip_4k | 10000 | 7648.6 | 6604.9 | 130744 | 44,114.8 |
+| cabi_metadata_build_validate | 20000 | 959.2 | 828.7 | 1042546 | 10,085.4 |
+| cabi_cancel | 20000 | 1009.6 | 872.2 | 990474 | 7,884.2 |
+| cabi_deadline | 20000 | 1048.9 | 914.1 | 953397 | 8,238.3 |
+| cabi_status_details | 50000 | 1871.5 | 1625.1 | 534324 | 15,961.8 |
+| h2_unary_echo | 2000 | 26580.5 | 23628.4 | 37622 | 183,807.5 |
+| h2_stream_10 | 300 | 34491.9 | 28182.1 | 28992 | 208,555.9 |
+| h2_large64k_echo | 60 | 643604.5 | 571709.0 | 1554 | 2,278,781.7 |
+| h2_multiplex_8 | 100 | 158888.0 | 135572.0 | 6294 batches/s (~50.3k calls/s) | 1,113,563.8 (batch) |
+| h2_ping | 2000 | 1490.5 | 1301.8 | 670913 | 7,879.4 |
+
+Callgrind was run with `valgrind --tool=callgrind --callgrind-out-file=...`
+on `build/bench_full`; Ir/op is inclusive Ir attributed by
+`callgrind_annotate --inclusive=yes` to each `__attribute__((noinline))`
+entry divided by its iteration count (includes runtime allocation and
+callees; callgrind slows execution but instruction counts are deterministic).
+
+Internal same-host baselines (explicitly **not** independent references):
+- H2 adapter unary echo / direct C ABI call unary: 26580.5 / 2804.3 =
+  **9.48×** overhead (in-memory transport, headers/HPACK/DATA/trailers and
+  pump).
+- H2 64 KiB echo / C ABI 64 KiB send: 643604.5 / 65493.6 = **9.83×**.
+- H2 10-message stream / C ABI 100-message batch: raw 0.71×, normalized per
+  message 7.13× (H2 34.5 µs per 10-message call vs C ABI 483.6 ns/message).
+- H2 multiplex 8-call batch: 158.9 µs per batch = 19.9 µs/call amortized,
+  ~7.8 µs lower per-call latency than the single-stream H2 echo measured in
+  this run (different stream/event history, so indicative only).
+- `h2_ping` 1.49 µs round trip confirms keepalive PING/ACK through the
+  adapter auto-ACK policy.
+
+Feature-benchmark caveats:
+- `cabi_stream_100` measures 100 messages in each direction per op on a bidi
+  call; it is **not** comparable 1:1 with `h2_stream_10` (10 server-streamed
+  responses).
+- gzip compress/decompress timings include the AnLang runtime's zlib bridge
+  and copy into/out of caller buffers; no independent zlib C reference was
+  benchmarked in this round.
+- No H2 RPS/latency ratio against nghttp2/grpc is claimed because no
+  independent gRPC server/client is installed; the only independent HTTP/2
+  check is the 21-check curl/nghttp2 interop suite (`make h2-test`), which is
+  functional rather than a throughput comparison.
+
+### Verification summary for Round 6
+
+- `make check`, `make build`, `make lib`, `make transport-lib`: pass.
+- `make logic-test` (`logic_test` + `logic_pb_test`): pass.
+- `make pb-test`: 5225 cases, 0 mismatches (same classified lenient cases,
+  284 observed this run).
+- `make grpc-test`: 962 checks, 0 failures.
+- `make capi-test`: 413 ctypes + 96 C11 checks, 0 failures.
+- `make capi-full-test`: 211 ctypes + 90 C11 checks, 0 failures.
+- `make h2-test`: `h2_e2e` 276 checks + `curl_h2_test.py` 21 checks, 0 failures
+  (curl 8.5.0 / nghttp2 1.59.0).
+- `make bench-capi` (3 × 9), main `run_bench.sh` (3 × 15), `make bench-full`
+  (3 × 9), callgrind on `bench_capi` and `bench_full`: completed; raw results
+  and Ir tables above. `bench_pb`/`bench_angrpc` callgrind was not re-run for
+  Round 6; the unchanged `framing_decode` Ir/op (14.5 vs 6.0) is carried over
+  from Round 5.
+
+Target status: ≥1.3× met for small-message protobuf decode/encode (1.97–2.93×),
+streaming (1.70×) and framing encode (1.31×); **not met** for large encode
+(1.03×, copy floor), framing decode (0.50×, validation floor), and all C ABI
+microbenchmark entries (0.19–0.99×, export-boundary + validated buffer
+semantics or copy floor). No claim of "全面超越" is made.

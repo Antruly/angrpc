@@ -1004,6 +1004,7 @@ def test_schema_message():
     # Robustness: a random-fuzz loop over Complex decode/re-encode.
     rng = random.Random(12345)
     fuzz_ok = 0
+    fuzz_redecode_fail = 0
     for it in range(150):
         hf = lib.angrpc_message_new(s_cplx, cplx_mid2)
         if it < 100:
@@ -1022,10 +1023,11 @@ def test_schema_message():
             rc2, encf = encode_msg(hf, 65536)
             if rc2 == 0:
                 # Re-decoding our own encoding must succeed.
-                ok(lib.angrpc_message_decode(hf, buf(encf), len(encf)) == 0,
-                   f"fuzz re-decode it={it}")
+                if lib.angrpc_message_decode(hf, buf(encf), len(encf)) != 0:
+                    fuzz_redecode_fail += 1
         lib.angrpc_message_free(hf)
     ok(fuzz_ok > 0, f"fuzz decoded {fuzz_ok}/150 valid")
+    ok(fuzz_redecode_fail == 0, f"fuzz re-decode failures={fuzz_redecode_fail}")
 
     # Proto2: required enforcement, packed/unpacked, group, enum, defaults.
     pool_p2, factory_p2 = load_schema_pool("proto2")

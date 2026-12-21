@@ -44,7 +44,7 @@ make build-bench           # libprotobuf C++ bench, angrpc native + baseline
 make bench                 # 3 x 15-round alternating benchmark table
 make lib                   # build/libangrpc.so from src/capi.anl + include/angrpc.h
 make capi-test             # ctypes (413 checks) + C11 (96 checks) C ABI smoke tests
-make capi-full-test       # full C ABI suites: ctypes (215 checks) + C11 (90 checks)
+make capi-full-test       # full C ABI suites: ctypes (211 checks) + C11 (90 checks)
 make h2-test              # HTTP/2 adapter e2e (276) + curl/nghttp2 interop (21)
 make bench-capi            # local C ABI microbenchmark vs minimal C reference
 ```
@@ -157,7 +157,7 @@ Roles: `0` client, `1` server; RPC types: `0` unary, `1` server-streaming, `2` c
 
 ### C ABI
 
-`include/angrpc.h` and `build/libangrpc.so` expose the unary frame/field/status/timeout/metadata path to C11 and C++ callers (31 exported `angrpc_*` symbols, `ldd` shows only libc/runtime):
+`include/angrpc.h` and `build/libangrpc.so` expose the legacy 31-symbol unary path plus the full extension (134 exported `angrpc_*` symbols total: all-wire fields, compression, status/details, call handles for unary/client-stream/server-stream/bidi with deadline/cancel/RST, and schema-backed message handles; `ldd` shows only libc/runtime). A separate opt-in C++ adapter (`build/libangrpc_transport.so`) implements the transport-neutral C ABI over `libanhttp2.so` and gRPC-over-H2 client/server helpers; see [`docs/TRANSPORT.md`](docs/TRANSPORT.md). The legacy snippet remains compatible:
 
 ```c
 #include "angrpc.h"
@@ -176,7 +176,7 @@ angrpc_field_put_int32(reply_msg, sizeof reply_msg, 1, a + b, &rn);
 angrpc_frame_encode(reply_msg, rn, ANGRPC_DEFAULT_MAX_MESSAGE, reply, sizeof reply, &rflen);
 ```
 
-All functions return `ANGRPC_OK` (0) or a negative `ANGRPC_ERR_*` code (header validation returns positive `grpc_err_*`, status resolution returns 0..16); `angrpc_*_free` only applies to the opaque metadata builder handle. See [`docs/C_API.md`](docs/C_API.md) for the full buffer contract, error codes, ownership/thread rules, compatibility notes with the libuvcpp `grpc_*` helpers, and the local microbenchmark.
+All functions return `ANGRPC_OK` (0) or a negative `ANGRPC_ERR_*` code (header validation returns positive `grpc_err_*`, status resolution returns 0..16); `angrpc_*_free` releases opaque metadata/call/schema/message handles. See [`docs/C_API.md`](docs/C_API.md) for the full buffer contract, error codes, ownership/thread rules, new API families, compatibility notes with the libuvcpp `grpc_*` helpers, and the local microbenchmark.
 
 ## Compliance
 
@@ -186,7 +186,9 @@ The functional authorities are **protobuf 3.21.12** (C++ libprotobuf and Python 
 - `tests/logic_pb_test.anl` — AnLang unit assertions for schema loading, decode/encode, nesting, maps, oneofs, packed fields, and proto2.
 - `tests/pb_test.py` + `tests/pb_driver.anl` + `tests/cpp/pb_oracle.cpp` — **5225 protobuf cases** (1913 valid, 3283 invalid): verdicts compared with C++ libprotobuf and Python protobuf, decoded field values compared with Python, and re-encoded bytes compared with C++ (about 1300–1340 exact byte matches; about 270–300 classified lenient differences, mostly unspecified map iteration order plus strict varint-overflow/proto2-UTF-8 rules; exact/lenient counts vary slightly between runs with libprotobuf map order). **0 mismatches.**
 - `tests/grpc_test.py` + `tests/grpc_driver.anl` — **962 checks, 0 failures**: framing/gzip/deflate, split-invariance at byte/step boundaries, fuzzed frames against an independent Python reference parser, status/trailers/trailers-only/status-details, timeout parsing, percent-encoding, metadata validation, and all four RPC shapes for both roles.
-- `tests/capi_smoke.py` (ctypes) + `tests/capi_c_smoke.c` (C11) — **413 + 96 checks, 0 failures**: C ABI varint/field/frame boundary and error vectors, sum request/response bytes (`3+4 → 7` and `150+1 → 151`), string/bytes/search rules, buffer-too-small/size-query/NUL semantics, metadata builder/validation, header validation, status/timeout/escape vectors, and handle/free rules.
+- `tests/capi_smoke.py` (ctypes) + `tests/capi_c_smoke.c` (C11) — **413 + 96 checks, 0 failures**: legacy C ABI varint/field/frame boundary and error vectors, sum request/response bytes (`3+4 → 7` and `150+1 → 151`), string/bytes/search rules, buffer-too-small/size-query/NUL semantics, metadata builder/validation, header validation, status/timeout/escape vectors, and handle/free rules.
+- `tests/capi_full_smoke.py` (ctypes) + `tests/capi_full_c_smoke.c` (C11) — **211 + 90 checks, 0 failures**: full C ABI extension including all-wire fields, gzip/deflate frames with bomb bounds, status/details, all four call types with deadline/cancel/RST/interleaving, schema-backed nested/packed/map/oneof/proto3-optional/unknown-preservation/proto2-required differential tests against Python protobuf, and a 150-case mutate/random fuzz loop.
+- `make h2-test` — in-memory HTTP/2 adapter end-to-end suite **276 checks** (unary, client/server/bidi streaming, metadata, compression, trailers-only/status details, deadline/cancel RST_STREAM, 300 KiB flow control, 8-stream multiplexing, keepalive PING) plus independent `curl 8.5.0` / `nghttp2 1.59.0` HTTP/2 interop over a POSIX-socket h2c harness **21 checks**. No independent gRPC C++/Python/Go peer is installed on this host, so gRPC-to-gRPC wire interop is not claimed (see `docs/TRANSPORT.md`).
 
 The few intentional strictness differences from libprotobuf (varint overflow rejection, UTF-8 validation on proto2 strings) and the test methodology are documented in [`docs/COMPLIANCE.md`](docs/COMPLIANCE.md).
 
@@ -197,22 +199,22 @@ Measured on Linux x86_64 (`Intel Core Ultra 5 125H`), `taskset -c 0`, `clang++ -
 <!-- BENCH_TABLE_START -->
 | entry | iters | libprotobuf C++ (ns) | angrpc native (ns) | angrpc baseline (ns) | C++/angrpc native | C++/angrpc baseline |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| sumreq_decode | 200000 | 35.1 / 32.1 | 17.4 / 16.0 | 17.4 / 16.2 | 2.02x | 2.01x |
-| sumreq_encode | 200000 | 14.7 / 13.1 | 6.6 / 6.2 | 6.6 / 6.2 | 2.23x | 2.22x |
-| sumreply_decode | 200000 | 26.4 / 24.5 | 10.4 / 9.8 | 10.8 / 10.1 | 2.54x | 2.45x |
-| sumreply_encode | 200000 | 13.5 / 12.0 | 4.6 / 4.3 | 4.7 / 4.2 | 2.90x | 2.86x |
-| large64k_encode | 300 | 2391.0 / 2238.6 | 2274.3 / 2169.4 | 2292.6 / 2167.6 | 1.05x | 1.04x |
-| large64k_decode | 300 | 2451.8 / 2291.1 | 125.7 / 119.0 | 130.4 / 120.6 | 19.51x | 18.80x |
-| large1m_encode | 30 | 54208.0 / 48112.1 | 51184.1 / 46042.2 | 51824.7 / 47570.7 | 1.06x | 1.05x |
-| large1m_decode | 30 | 51445.4 / 45610.4 | 162.5 / 140.8 | 169.3 / 146.5 | 316.65x | 303.81x |
-| framing_encode | 500000 | 2.3 / 2.2 | 1.8 / 1.6 | 1.8 / 1.6 | 1.31x | 1.31x |
-| framing_decode | 500000 | 0.5 / 0.5 | 1.0 / 0.9 | 1.2 / 1.1 | 0.51x | 0.44x |
-| unary_pb_frame | 100000 | 53.9 / 49.7 | - | - | - | - |
-| stream_100_messages | 1000 | 3881.7 / 3604.1 | 2242.8 / 1981.3 | 2232.2 / 2073.7 | 1.73x | 1.74x |
-| framing_stream_parse | 500000 | - | 23.9 / 22.0 | 21.3 / 19.1 | - | - |
-| unary_roundtrip | 100000 | - | 229.9 / 212.9 | 231.4 / 214.6 | - | - |
-| timeout_parse | 500000 | - | 5.3 / 4.5 | 4.4 / 4.2 | - | - |
-| status_parse | 200000 | - | 12.4 / 11.7 | 12.6 / 11.7 | - | - |
+| sumreq_decode | 200000 | 26.7 / 21.9 | 13.6 / 11.3 | 13.7 / 12.0 | 1.97x | 1.95x |
+| sumreq_encode | 200000 | 11.3 / 9.4 | 5.2 / 4.5 | 5.2 / 4.5 | 2.19x | 2.17x |
+| sumreply_decode | 200000 | 20.7 / 18.0 | 8.2 / 7.0 | 8.5 / 7.2 | 2.51x | 2.44x |
+| sumreply_encode | 200000 | 10.7 / 8.6 | 3.6 / 3.1 | 3.7 / 3.2 | 2.93x | 2.85x |
+| large64k_encode | 300 | 1864.5 / 1570.4 | 1802.7 / 1545.5 | 1814.0 / 1569.1 | 1.03x | 1.03x |
+| large64k_decode | 300 | 1918.7 / 1624.7 | 99.5 / 85.3 | 102.7 / 90.7 | 19.29x | 18.68x |
+| large1m_encode | 30 | 40938.8 / 33190.9 | 39644.4 / 32635.2 | 39965.8 / 33377.9 | 1.03x | 1.02x |
+| large1m_decode | 30 | 37855.1 / 31564.6 | 123.5 / 94.4 | 124.9 / 104.9 | 306.52x | 303.16x |
+| framing_encode | 500000 | 1.8 / 1.6 | 1.4 / 1.1 | 1.4 / 1.2 | 1.31x | 1.30x |
+| framing_decode | 500000 | 0.4 / 0.3 | 0.8 / 0.7 | 1.0 / 0.9 | 0.50x | 0.42x |
+| unary_pb_frame | 100000 | 41.9 / 35.1 | - | - | - | - |
+| stream_100_messages | 1000 | 3049.9 / 2575.9 | 1793.2 / 1481.5 | 1774.4 / 1523.6 | 1.70x | 1.72x |
+| framing_stream_parse | 500000 | - | 18.9 / 15.9 | 17.3 / 15.0 | - | - |
+| unary_roundtrip | 100000 | - | 175.5 / 149.6 | 178.8 / 159.3 | - | - |
+| timeout_parse | 500000 | - | 4.2 / 3.5 | 3.6 / 3.2 | - | - |
+| status_parse | 200000 | - | 10.1 / 8.6 | 10.0 / 8.9 | - | - |
 <!-- BENCH_TABLE_END -->
 
 Notes on interpretation:
@@ -221,7 +223,7 @@ Notes on interpretation:
 - `framing_encode` compares angrpc's small-frame encode fast path (`grpc_frame_encode_to_buffer`, two `store_u32_le` writes) against a minimal 5-byte header + `memcpy` C++ reference (not a libprotobuf API).
 - `framing_decode` compares the stateless single-frame `grpc_frame_peek` (bounds/flag/length validation, packed result, no allocation or event record) against the same minimal 5-byte header read. `framing_stream_parse` (angrpc only) retains the previous `grpc_message_frames` + event-access workload for before/after reference.
 - `unary_pb_frame` (C++) does 5-byte framing + protobuf parse/serialize only; `unary_roundtrip` (angrpc) additionally validates request headers, materialises frame events, and parses status trailers, so the two rows are not directly equivalent.
-- **Round 5 performance:** small-message decode/encode remain 2.02–2.90× faster than libprotobuf C++ (`sumreq_decode` 2.02×, `sumreq_encode` 2.23×, `sumreply_decode` 2.54×, `sumreply_encode` 2.90×), the 100-message stream is 1.73× faster, and `framing_encode` is 1.31× (1.8 ns vs 2.3 ns). `framing_decode` with `grpc_frame_peek` drops to 1.0 ns median / 0.9 ns min (14.5 Ir/op vs 6.0 Ir/op for C++, 0.51×), using `str.byte_at_unchecked` and `str.load_u32_le_unchecked` after the explicit bounds/header checks while keeping the flag-first error precedence; the legacy streaming parser and event span path is reported separately as `framing_stream_parse` (23.9 ns). Large-payload encode remains copy-bandwidth-bound (`large64k_encode` 1.05×, `large1m_encode` 1.06×): steady-state encoding performs one 5-byte label copy and one payload copy per message, 98.9–99.2% of instructions are in the glibc copy routine, and wall time matches a same-core raw `memcpy`/`memmove` floor (64 KiB ~30.7 GB/s, 1 MiB ~21.7 GB/s). **Phase 2** (30% above the HttpArena gRPC leaders) was **not measured**; those servers include full HTTP/2/TLS/network stacks and are outside this sans-IO repository. Details and callgrind/Ir evidence are in [`docs/BENCHMARKS.md`](docs/BENCHMARKS.md).
+- **Round 6 performance:** 3 × 15 alternating rounds measured on a shared host (load average 6.9–7.2). Small-message protobuf decode/encode stay 1.97–2.93× ahead of libprotobuf C++; 100-message stream 1.70×; `framing_encode` 1.31× (1.4 ns vs 1.8 ns). `framing_decode` remains 0.8 ns median / 0.7 ns min (0.50×) against the 6-Ir trivial C++ header-read reference: the AnLang loop performs bounds/flag/length validation, two loads and packed result construction (14.5 Ir/op vs 6.0) and cannot reach 1.3× without dropping those checks or changing the benchmark workload; a fast-path rewrite was tried and reverted because it regressed the loop. `large64k_encode` (1.03×) and `large1m_encode` (1.03×) are copy-bandwidth-bound: same-core raw `memcpy`/`memmove` floor measured 2025–2003 ns for 64 KiB (32.4–32.7 GB/s) and 45.9 µs for 1 MiB (22.8 GB/s), and angrpc's single-copy encode is within ~2–5% of libprotobuf's copy. Full C ABI and H2 adapter benchmarks, Ir counts, root causes, and unmet targets are in `docs/BENCHMARKS.md`. **Phase 2** (30% above HttpArena gRPC leaders) was **not measured**.
 
 ## Documentation
 
@@ -233,7 +235,7 @@ Notes on interpretation:
 
 ## Status
 
-Pre-1.0 and under active development. The protobuf codec, schema loader, gRPC framing/status/metadata/call state machines, and differential suites pass on Linux x86_64 with the pinned AnLang toolchain snapshot. Known limitations: protobuf C++/Python oracle and `protoc` are external development dependencies; optional `anhttp2` HPACK/HTTP2 integration for an end-to-end unary benchmark is not included; full HTTP/2/TLS/server transport is out of scope; small-message and streaming performance targets are largely met, while large-payload encode remains copy-bandwidth-bound; framing decode has a stateless 1.0 ns `grpc_frame_peek` path (0.51× of the trivial header-read reference, 14.5 Ir/op) alongside the full streaming parser.
+Pre-1.0 and under active development. The protobuf codec, schema loader, gRPC framing/status/metadata/call state machines, full C ABI, transport-neutral HTTP/2 adapter, and differential suites pass on Linux x86_64 with the pinned AnLang toolchain snapshot. Known limitations: protobuf C++/Python oracle and `protoc` are external development dependencies; the test/sample anhttp2 adapter is h2c-only (TLS/event loop outside the library) and no independent gRPC peer is installed for gRPC-to-gRPC interop; retries/interceptors/load balancing/health/reflection/generated stubs are out of scope; small-message and streaming performance targets are met, while large-payload encode is copy-bandwidth-bound, framing decode remains validation-bound (0.50× of a trivial header-read reference, 14.5 vs 6.0 Ir/op), and several C ABI small-call ratios stay below 1.0× due to export-boundary and validated-buffer semantics (detailed in `docs/BENCHMARKS.md`).
 
 ## License
 

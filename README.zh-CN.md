@@ -44,7 +44,7 @@ make build-bench           # libprotobuf C++ bench、angrpc native + baseline
 make bench                 # 3 x 15 轮交替基准表
 make lib                   # 由 src/capi.anl 构建 build/libangrpc.so + include/angrpc.h
 make capi-test             # C ABI 冒烟：ctypes（413 项）+ C11（96 项）
-make capi-full-test        # 全量 C ABI：ctypes（215 项）+ C11（90 项）
+make capi-full-test        # 全量 C ABI：ctypes（211 项）+ C11（90 项）
 make h2-test               # HTTP/2 适配端到端（276）+ curl/nghttp2 互操作（21）
 make bench-capi            # C ABI 本地微基准（对比极简 C 参考）
 ```
@@ -157,7 +157,7 @@ build/angrpc timeout      100m
 
 ### C ABI
 
-`include/angrpc.h` 与 `build/libangrpc.so` 向 C11 / C++ 调用方暴露 unary 帧/字段/状态/超时/元数据路径（31 个 `angrpc_*` 导出符号，`ldd` 仅依赖 libc/运行时）：
+`include/angrpc.h` 与 `build/libangrpc.so` 向 C11 / C++ 调用方暴露原有 31 个 unary 符号以及完整扩展（共 134 个 `angrpc_*` 导出符号：全 wire 字段、压缩、status/details、四类调用 handle 与 deadline/cancel/RST、schema 消息 handle；`ldd` 仅依赖 libc/运行时）。另有可选的 C++ 适配库 `build/libangrpc_transport.so`，基于 `libanhttp2.so` 实现传输无关 C ABI 与 gRPC-over-H2 客户端/服务端辅助（见 [`docs/TRANSPORT.md`](docs/TRANSPORT.md)）。以下原有示例保持兼容：
 
 ```c
 #include "angrpc.h"
@@ -176,7 +176,7 @@ angrpc_field_put_int32(reply_msg, sizeof reply_msg, 1, a + b, &rn);
 angrpc_frame_encode(reply_msg, rn, ANGRPC_DEFAULT_MAX_MESSAGE, reply, sizeof reply, &rflen);
 ```
 
-所有函数返回 `ANGRPC_OK`（0）或负的 `ANGRPC_ERR_*` 错误码（头部校验返回正的 `grpc_err_*`，状态判定返回 0..16）；`angrpc_*_free` 仅用于不透明元数据构造器句柄。完整缓冲契约、错误码、所有权/线程规则、与 libuvcpp `grpc_*` helper 的语义对照及本地微基准见 [`docs/C_API.md`](docs/C_API.md)。
+所有函数返回 `ANGRPC_OK`（0）或负的 `ANGRPC_ERR_*` 错误码（头部校验返回正的 `grpc_err_*`，状态判定返回 0..16）；`angrpc_*_free` 释放不透明元数据/调用/schema/消息句柄。完整缓冲契约、错误码、所有权/线程规则、新增 API 家族、与 libuvcpp `grpc_*` helper 的语义对照及本地微基准见 [`docs/C_API.md`](docs/C_API.md)。
 
 ## 合规性
 
@@ -186,7 +186,9 @@ angrpc_frame_encode(reply_msg, rn, ANGRPC_DEFAULT_MAX_MESSAGE, reply, sizeof rep
 - `tests/logic_pb_test.anl` — AnLang 单元断言：schema 加载、编解码、嵌套、map、oneof、packed、proto2。
 - `tests/pb_test.py` + `tests/pb_driver.anl` + `tests/cpp/pb_oracle.cpp` — **5225 条 protobuf 用例**（1913 合法、3283 非法）：判定与 C++ libprotobuf 和 Python protobuf 对齐，解码字段值与 Python 比对，重新编码字节与 C++ 比对（约 1300–1340 条逐字节一致；约 270–300 条已分类宽松差异，主要是未规定的 map 迭代顺序，以及严格 varint 溢出 / proto2 UTF-8 规则；逐字节/宽松条数会随 libprotobuf map 顺序在运行间略有波动）。**0 不一致。**
 - `tests/grpc_test.py` + `tests/grpc_driver.anl` — **962 项检查，0 失败**：成帧/gzip/deflate、逐字节/分步切分不变性、对独立 Python 参考解析器的 fuzz 帧、状态/trailers/trailers-only/status-details、超时解析、percent-encoding、元数据校验，以及两种角色下的四种 RPC 形态。
-- `tests/capi_smoke.py`（ctypes）+ `tests/capi_c_smoke.c`（C11） — **413 + 96 项检查，0 失败**：C ABI varint/字段/帧边界与错误向量、sum 请求/响应字节（`3+4 → 7` 与 `150+1 → 151`）、string/bytes 与字段扫描规则、buffer-too-small/size-query/NUL 语义、元数据构造器/校验、头部校验、状态/超时/转义向量以及句柄/free 规则。
+- `tests/capi_smoke.py`（ctypes）+ `tests/capi_c_smoke.c`（C11） — **413 + 96 项检查，0 失败**：原 C ABI varint/字段/帧边界与错误向量、sum 请求/响应字节（`3+4 → 7` 与 `150+1 → 151`）、string/bytes 与字段扫描规则、buffer-too-small/size-query/NUL 语义、元数据构造器/校验、头部校验、状态/超时/转义向量以及句柄/free 规则。
+- `tests/capi_full_smoke.py`（ctypes）+ `tests/capi_full_c_smoke.c`（C11） — **211 + 90 项检查，0 失败**：全量 C ABI 扩展（全 wire 字段、gzip/deflate 帧与炸弹上限、status/details、四类调用 + deadline/cancel/RST/交错、schema 消息嵌套/packed/map/oneof/proto3 optional/unknown 保留/proto2 required 对 Python protobuf 对拍，以及 150 例变异/随机 fuzz）。
+- `make h2-test` — 内存 pump HTTP/2 适配层端到端 **276 项检查**（unary、client/server/bidi streaming、metadata、压缩、trailers-only/status details、deadline/cancel RST_STREAM、300 KiB 流控、8 路多路复用、keepalive PING）+ 独立 `curl 8.5.0` / `nghttp2 1.59.0` 对 POSIX socket h2c harness 的 HTTP/2 互操作 **21 项检查**。本机未安装独立 gRPC C++/Python/Go 对端，因此不宣称 gRPC 对 gRPC 线级互操作（见 `docs/TRANSPORT.md`）。
 
 与 libprotobuf 的少量有意严格差异（varint 溢出拒绝、proto2 string 字段 UTF-8 校验）及测试方法记录在 [`docs/COMPLIANCE.md`](docs/COMPLIANCE.md)。
 
@@ -197,22 +199,22 @@ angrpc_frame_encode(reply_msg, rn, ANGRPC_DEFAULT_MAX_MESSAGE, reply, sizeof rep
 <!-- BENCH_TABLE_START -->
 | entry | iters | libprotobuf C++ (ns) | angrpc native (ns) | angrpc baseline (ns) | C++/angrpc native | C++/angrpc baseline |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| sumreq_decode | 200000 | 35.1 / 32.1 | 17.4 / 16.0 | 17.4 / 16.2 | 2.02x | 2.01x |
-| sumreq_encode | 200000 | 14.7 / 13.1 | 6.6 / 6.2 | 6.6 / 6.2 | 2.23x | 2.22x |
-| sumreply_decode | 200000 | 26.4 / 24.5 | 10.4 / 9.8 | 10.8 / 10.1 | 2.54x | 2.45x |
-| sumreply_encode | 200000 | 13.5 / 12.0 | 4.6 / 4.3 | 4.7 / 4.2 | 2.90x | 2.86x |
-| large64k_encode | 300 | 2391.0 / 2238.6 | 2274.3 / 2169.4 | 2292.6 / 2167.6 | 1.05x | 1.04x |
-| large64k_decode | 300 | 2451.8 / 2291.1 | 125.7 / 119.0 | 130.4 / 120.6 | 19.51x | 18.80x |
-| large1m_encode | 30 | 54208.0 / 48112.1 | 51184.1 / 46042.2 | 51824.7 / 47570.7 | 1.06x | 1.05x |
-| large1m_decode | 30 | 51445.4 / 45610.4 | 162.5 / 140.8 | 169.3 / 146.5 | 316.65x | 303.81x |
-| framing_encode | 500000 | 2.3 / 2.2 | 1.8 / 1.6 | 1.8 / 1.6 | 1.31x | 1.31x |
-| framing_decode | 500000 | 0.5 / 0.5 | 1.0 / 0.9 | 1.2 / 1.1 | 0.51x | 0.44x |
-| unary_pb_frame | 100000 | 53.9 / 49.7 | - | - | - | - |
-| stream_100_messages | 1000 | 3881.7 / 3604.1 | 2242.8 / 1981.3 | 2232.2 / 2073.7 | 1.73x | 1.74x |
-| framing_stream_parse | 500000 | - | 23.9 / 22.0 | 21.3 / 19.1 | - | - |
-| unary_roundtrip | 100000 | - | 229.9 / 212.9 | 231.4 / 214.6 | - | - |
-| timeout_parse | 500000 | - | 5.3 / 4.5 | 4.4 / 4.2 | - | - |
-| status_parse | 200000 | - | 12.4 / 11.7 | 12.6 / 11.7 | - | - |
+| sumreq_decode | 200000 | 26.7 / 21.9 | 13.6 / 11.3 | 13.7 / 12.0 | 1.97x | 1.95x |
+| sumreq_encode | 200000 | 11.3 / 9.4 | 5.2 / 4.5 | 5.2 / 4.5 | 2.19x | 2.17x |
+| sumreply_decode | 200000 | 20.7 / 18.0 | 8.2 / 7.0 | 8.5 / 7.2 | 2.51x | 2.44x |
+| sumreply_encode | 200000 | 10.7 / 8.6 | 3.6 / 3.1 | 3.7 / 3.2 | 2.93x | 2.85x |
+| large64k_encode | 300 | 1864.5 / 1570.4 | 1802.7 / 1545.5 | 1814.0 / 1569.1 | 1.03x | 1.03x |
+| large64k_decode | 300 | 1918.7 / 1624.7 | 99.5 / 85.3 | 102.7 / 90.7 | 19.29x | 18.68x |
+| large1m_encode | 30 | 40938.8 / 33190.9 | 39644.4 / 32635.2 | 39965.8 / 33377.9 | 1.03x | 1.02x |
+| large1m_decode | 30 | 37855.1 / 31564.6 | 123.5 / 94.4 | 124.9 / 104.9 | 306.52x | 303.16x |
+| framing_encode | 500000 | 1.8 / 1.6 | 1.4 / 1.1 | 1.4 / 1.2 | 1.31x | 1.30x |
+| framing_decode | 500000 | 0.4 / 0.3 | 0.8 / 0.7 | 1.0 / 0.9 | 0.50x | 0.42x |
+| unary_pb_frame | 100000 | 41.9 / 35.1 | - | - | - | - |
+| stream_100_messages | 1000 | 3049.9 / 2575.9 | 1793.2 / 1481.5 | 1774.4 / 1523.6 | 1.70x | 1.72x |
+| framing_stream_parse | 500000 | - | 18.9 / 15.9 | 17.3 / 15.0 | - | - |
+| unary_roundtrip | 100000 | - | 175.5 / 149.6 | 178.8 / 159.3 | - | - |
+| timeout_parse | 500000 | - | 4.2 / 3.5 | 3.6 / 3.2 | - | - |
+| status_parse | 200000 | - | 10.1 / 8.6 | 10.0 / 8.9 | - | - |
 <!-- BENCH_TABLE_END -->
 
 解读：
@@ -221,7 +223,7 @@ angrpc_frame_encode(reply_msg, rn, ANGRPC_DEFAULT_MAX_MESSAGE, reply, sizeof rep
 - `framing_encode` 将 angrpc 小帧编码快路径（`grpc_frame_encode_to_buffer`，两次 `store_u32_le` 写入）与极简的 5 字节头 + `memcpy` C++ 参考实现比较（不是 libprotobuf API）。
 - `framing_decode` 将无状态单帧 `grpc_frame_peek`（边界/标志/长度校验、打包返回、不分配事件记录）与同样的极简 5 字节头读取比较。`framing_stream_parse`（仅 angrpc）保留原 `grpc_message_frames` + 事件访问负载，用于前后对照。
 - `unary_pb_frame`（C++）只做成帧 + protobuf 解析/序列化；`unary_roundtrip`（angrpc）还包含请求头校验、帧事件生成、状态 trailers 解析，两行并不等价。
-- **第五轮性能：**小消息解码/编码保持 libprotobuf C++ 的 2.02–2.90×（`sumreq_decode` 2.02×、`sumreq_encode` 2.23×、`sumreply_decode` 2.54×、`sumreply_encode` 2.90×），100 消息流 1.73×，`framing_encode` 1.31×（1.8 ns 对 2.3 ns）。`framing_decode` 的 `grpc_frame_peek` 降到中位 1.0 ns / 最小 0.9 ns（14.5 Ir/op 对 C++ 6.0 Ir/op，0.51×）：在显式边界/头部检查后改用 `str.byte_at_unchecked` 与 `str.load_u32_le_unchecked`，并保持 flag 优先的错误判定顺序；原流式解析 + 事件 span 路径单独报告为 `framing_stream_parse`（23.9 ns）。大载荷编码仍受复制带宽限制（`large64k_encode` 1.05×、`large1m_encode` 1.06×）：稳态每条消息仅一次 5 字节 label 复制与一次 payload 复制，98.9–99.2% 指令位于 glibc 复制例程，耗时与同核裸 `memcpy`/`memmove` 地板一致（64 KiB 约 30.7 GB/s，1 MiB 约 21.7 GB/s）。**第二阶段**（超过 HttpArena gRPC 榜首 30%）**未测**；榜首服务器包含完整 HTTP/2/TLS/网络栈，超出本 sans-IO 仓库范围。callgrind/Ir 证据与完整口径详见 [`docs/BENCHMARKS.md`](docs/BENCHMARKS.md)。
+- **第六轮性能：**共享主机（load average 6.9–7.2）下 3 × 15 轮交替测量。小消息 protobuf 解码/编码保持 libprotobuf C++ 的 1.97–2.93×，100 消息流 1.70×，`framing_encode` 1.31×（1.4 ns 对 1.8 ns）。`framing_decode` 保持 0.8 ns 中位 / 0.7 ns 最小（0.50×），对照的是 6-Ir 极简 C++ 头读取：AnLang 循环需做边界/flag/长度校验、两次加载与打包结果（14.5 Ir/op 对 6.0），不删校验或改基准负载无法达到 1.3×；尝试过的 off==0 快路径因使循环退化已回退。`large64k_encode`（1.03×）与 `large1m_encode`（1.03×）受复制带宽限制：同核裸 `memcpy`/`memmove` 地板实测 64 KiB 为 2025–2003 ns（32.4–32.7 GB/s），1 MiB 为 45.9 µs（22.8 GB/s），angrpc 单次复制编码与 libprotobuf 复制相差约 2–5%。完整 C ABI / H2 适配层基准、Ir、根因与未达项见 `docs/BENCHMARKS.md`。**第二阶段**（超过 HttpArena gRPC 榜首 30%）**未测**。
 
 ## 文档
 
@@ -233,7 +235,7 @@ angrpc_frame_encode(reply_msg, rn, ANGRPC_DEFAULT_MAX_MESSAGE, reply, sizeof rep
 
 ## 状态
 
-Pre-1.0，活跃开发中。protobuf 编解码、schema 加载、gRPC 成帧/状态/元数据/调用状态机及对拍套件已在 Linux x86_64 与固定 AnLang 工具链快照下通过。已知限制：protobuf C++/Python oracle 与 `protoc` 为外部开发依赖；未包含可选的 `anhttp2` HPACK/HTTP2 端到端 unary 基准集成；完整 HTTP/2、TLS 与服务器传输不在范围内；小消息与流式性能目标基本达成；大载荷编码受内存复制带宽限制；framing 解码有无状态的 1.0 ns `grpc_frame_peek` 路径（为极简头读取参考的 0.51×，14.5 Ir/op），并保留完整流式解析器。
+Pre-1.0，活跃开发中。protobuf 编解码、schema 加载、gRPC 成帧/状态/元数据/调用状态机、全量 C ABI、传输无关 HTTP/2 适配层及对拍套件已在 Linux x86_64 与固定 AnLang 工具链快照下通过。已知限制：protobuf C++/Python oracle 与 `protoc` 为外部开发依赖；测试/示例 anhttp2 适配层仅 h2c（TLS 与事件循环在库外），且本机无独立 gRPC 对端，不宣称 gRPC 对 gRPC 互操作；重试/拦截器/负载均衡/health/reflection/生成 stub 不在范围内；小消息与流式性能目标达成，大载荷编码受复制带宽限制，framing 解码受校验开销限制（为极简头读取参考的 0.50×，14.5 对 6.0 Ir/op），若干 C ABI 小调用比值仍低于 1.0×（导出边界与带校验缓冲语义所致，详见 `docs/BENCHMARKS.md`）。
 
 ## 许可
 

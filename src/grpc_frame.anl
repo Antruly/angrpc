@@ -732,8 +732,8 @@
     (let felen (bytes.len hb))
     (if (and (eq feplen (const u64 2)) (eq felen (const u64 7)))
       (do
-        (let fq0 (cast wrap u64 (str.byte_at msg (const u64 0))))
-        (let fq1 (cast wrap u64 (str.byte_at msg (const u64 1))))
+        (let fq0 (cast wrap u64 (str.byte_at_unchecked msg (const u64 0))))
+        (let fq1 (cast wrap u64 (str.byte_at_unchecked msg (const u64 1))))
         (let fqw (bor (const u64 8589934592)
                       (bor (shl fq0 (const u64 40)) (shl fq1 (const u64 48)))))
         ;; The buffer already has length 7: write bytes 0..3 and 3..6 with two

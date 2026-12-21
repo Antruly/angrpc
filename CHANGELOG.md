@@ -31,7 +31,7 @@ Entries are generated from conventional commit subjects.
   frame encode/decode, metadata/status/details parsing, the full sans-IO call
   handle, and schema-backed message handles with nested/packed/map/oneof/
   proto3-optional/unknown-preservation/proto2-required support. New
-  `make capi-full-test` suites `tests/capi_full_smoke.py` (215 checks) and
+  `make capi-full-test` suites `tests/capi_full_smoke.py` (211 checks) and
   `tests/capi_full_c_smoke.c` (90 checks), documented in `docs/C_API.md`.
 - C ABI shared library: `src/capi.anl` exports 31 `angrpc_*` functions in
   `build/libangrpc.so` with the public C11/C++ header `include/angrpc.h`
@@ -72,6 +72,18 @@ Entries are generated from conventional commit subjects.
 
 ### Changed
 
+- Performance (Round 6): optimized the C ABI hot paths in `src/capi.anl`
+  (inline helpers, one-byte field/varint fast paths, lean varint scanners,
+  direct frame encode/decode/parse and `clz`-based varint sizing) and the
+  2-byte `grpc_frame_encode_to_buffer` path (unchecked byte loads after the
+  length check). `capi_sum_roundtrip` improved 0.58x→0.88x (53→30 ns),
+  `capi_sum_encode` 0.14x→0.19x (21→14 ns), `capi_varint_roundtrip`
+  0.75x→0.81x; main suite `framing_encode` 1.31x, small protobuf 1.97–2.93x,
+  stream 1.70x. New `make bench-full` (`tests/bench/bench_full.cpp`,
+  `run_full_bench.py`) and 3 × 9 callgrind/Ir evidence are recorded in
+  `docs/BENCHMARKS.md`; remaining floors (copy-bound large encode,
+  validation-bound `framing_decode` 0.50x, C ABI export-bound small calls)
+  are documented with root causes.
 - Performance (Round 5): `grpc_frame_peek` uses unchecked string loads after
   its explicit bounds/header checks, reducing the benchmark to 14.5 Ir/op and
   1.0 ns median (0.51x of the 6-Ir C++ header-read reference) while keeping

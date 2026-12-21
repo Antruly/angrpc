@@ -57,6 +57,7 @@
           grpc_send_result))
   (import "zlib.anl"
     (only gzip_compress_or gzip_decompress_or compress_or decompress_or))
+  (import "bit.anl" (only clz_u64))
   (import "schema.anl"
     (only pb_schema_load_checked pb_schema_free pb_schema_find_msg
           pb_schema_find_field pb_schema_msg_count pb_schema_field_type
@@ -103,6 +104,7 @@
   ;; ------------------------------------------------------------------
 
   (fn raw_byte
+    (inline)
     (params (p (rawptr u8)) (off u64))
     (ret u64)
     (effects)
@@ -111,6 +113,7 @@
     (return (cast wrap u64 (ptr.load q))))
 
   (fn raw_set
+    (inline)
     (params (p (rawptr-mut u8)) (off u64) (v u64))
     (ret unit)
     (effects)
@@ -119,6 +122,7 @@
     (return (const unit)))
 
   (fn raw_copy
+    (inline)
     (params (dst (rawptr-mut u8)) (doff u64)
             (src (rawptr u8)) (soff u64) (n u64))
     (ret unit)
@@ -145,6 +149,7 @@
                       (bor (shl b2 (const u64 8)) b3)))))
 
   (fn raw_load_u32_le
+    (inline)
     (params (p (rawptr u8)) (off u64))
     (ret u64)
     (effects)
@@ -157,6 +162,7 @@
                    (bor (shl b2 (const u64 16)) (shl b3 (const u64 24)))))))
 
   (fn raw_load_u64_le
+    (inline)
     (params (p (rawptr u8)) (off u64))
     (ret u64)
     (effects)
@@ -166,6 +172,7 @@
     (return (bor lo (shl hi (const u64 32)))))
 
   (fn raw_store_u32_le
+    (inline)
     (params (p (rawptr-mut u8)) (off u64) (v u64))
     (ret unit)
     (effects)
@@ -177,6 +184,7 @@
     (return (const unit)))
 
   (fn raw_store_u64_le
+    (inline)
     (params (p (rawptr-mut u8)) (off u64) (v u64))
     (ret unit)
     (effects)
@@ -304,6 +312,7 @@
   ;; ------------------------------------------------------------------
 
   (fn out_reset
+    (inline)
     (params (out_len (rawptr-mut u64)))
     (ret bool)
     (effects)
@@ -313,6 +322,7 @@
     (return (const bool true)))
 
   (fn out_prepare
+    (inline)
     (params (out (rawptr-mut u8)) (cap u64)
             (need u64) (out_len (rawptr-mut u64)))
     (ret i64)
@@ -339,6 +349,7 @@
     (return (call rc_ok)))
 
   (fn out_finish
+    (inline)
     (params (out (rawptr-mut u8)) (cap u64)
             (need u64) (out_len (rawptr-mut u64)))
     (ret i64)
@@ -398,6 +409,7 @@
     (field pos u64))
 
   (fn raw_varint_get
+    (inline)
     (params (p (rawptr u8)) (len u64) (start u64))
     (ret rvar)
     (effects)
@@ -405,6 +417,7 @@
     (let pos start)
     (let val (const u64 0))
     (let i (const u64 0))
+    (let shift (const u64 0))
     (let done (const bool false))
     (let code (call rc_ok))
     (while (and (not done) (lt i (const u64 10))) (do
@@ -425,18 +438,20 @@
                   (set pos (add pos (const u64 1)))
                   (set done (const bool true)))))
             (do
-              (set val (bor val (shl (band b (const u64 127))
-                                     (mul i (const u64 7)))))
+              (set val (bor val (shl (band b (const u64 127)) shift)))
               (set pos (add pos (const u64 1)))
               (if (lt b (const u64 128))
                 (do (set done (const bool true)))
-                (do (set i (add i (const u64 1)))))))))))
+                (do
+                  (set shift (add shift (const u64 7)))
+                  (set i (add i (const u64 1)))))))))))
     (if (and (not done) (eq code (call rc_ok)))
       (do (set code (call rc_invalid)))
       (do))
     (return (make rvar (field rc code) (field val val) (field pos pos))))
 
   (fn raw_varint_put
+    (inline)
     (params (out (rawptr-mut u8)) (off u64) (v u64))
     (ret u64)
     (effects)
@@ -490,16 +505,46 @@
     (effects)
     (safety unsafe)
     (export c)
-    (if (not (call out_reset out_len))
+    (if (ptr.is_null out_len)
       (do (return (call rc_invalid_argument))) (do))
+    (ptr.store out_len (const u64 0))
     (if (and (ptr.is_null out) (gt cap (const u64 0)))
       (do (return (call rc_invalid_argument))) (do))
-    (let need (call w_varint_size value))
-    (let pr (call out_prepare out cap need out_len))
-    (if (ne pr (call rc_ok)) (do (return pr)) (do))
-    (let ended (call raw_varint_put out (const u64 0) value))
-    (drop ended)
-    (return (call out_finish out cap need out_len)))
+    (let bits (if (eq value (const u64 0))
+                (const u64 1)
+                (sub (const u64 64) (call clz_u64 value))))
+    (let need (if (eq value (const u64 0))
+                (const u64 1)
+                (shr (mul (add bits (const u64 6)) (const u64 37)) (const u64 8))))
+    (if (ptr.is_null out)
+      (do
+        (ptr.store out_len need)
+        (return (call rc_buffer_too_small)))
+      (do))
+    (if (lt cap need)
+      (do
+        (ptr.store out_len need)
+        (return (call rc_buffer_too_small)))
+      (do))
+    (let p (const u64 0))
+    (let x value)
+    (let done (const bool false))
+    (while (not done) (do
+      (let b (band x (const u64 127)))
+      (set x (shr x (const u64 7)))
+      (if (eq x (const u64 0))
+        (do
+          (call raw_set out p b)
+          (set p (add p (const u64 1)))
+          (set done (const bool true)))
+        (do
+          (call raw_set out p (bor b (const u64 128)))
+          (set p (add p (const u64 1)))))))
+    (if (gt cap need)
+      (do (call raw_set out need (const u64 0)))
+      (do))
+    (ptr.store out_len need)
+    (return (call rc_ok)))
 
   ;; ------------------------------------------------------------------
   ;; Protobuf field scan / get / put
@@ -642,6 +687,156 @@
               (field off off) (field len plen)
               (field raw_off raw_off) (field raw_len raw_len))))
 
+  (type struct var_scan
+    (field rc i64)
+    (field found bool)
+    (field val u64))
+
+  (fn raw_scan_varint_field
+    (inline)
+    (params (p (rawptr u8)) (len u64) (field u64))
+    (ret var_scan)
+    (effects)
+    (safety unsafe)
+    (let pos (const u64 0))
+    (let ok (const bool true))
+    (let found (const bool false))
+    (let val (const u64 0))
+    (let code (call rc_ok))
+    (while (and ok (lt pos len)) (do
+      (let tr (call raw_varint_get p len pos))
+      (let trc (get tr rc))
+      (let tag (get tr val))
+      (set pos (get tr pos))
+      (if (ne trc (call rc_ok))
+        (do (set code trc) (set ok (const bool false)))
+        (do))
+      (if ok
+        (do
+          (let num (shr tag (const u64 3)))
+          (let wire (cast wrap u32 (band tag (const u64 7))))
+          (if (or (eq num (const u64 0)) (gt num (call max_field_number)))
+            (do (set code (call rc_invalid)) (set ok (const bool false)))
+            (do))
+          (if (and ok (eq wire (const u32 0)))
+            (do
+              (let vr (call raw_varint_get p len pos))
+              (let vrc (get vr rc))
+              (set pos (get vr pos))
+              (if (ne vrc (call rc_ok))
+                (do (set code vrc) (set ok (const bool false)))
+                (do
+                  (if (eq num field)
+                    (do (set found (const bool true)) (set val (get vr val)))
+                    (do)))))
+            (do))
+          (if (and ok (eq wire (const u32 2)))
+            (do
+              (let lr (call raw_varint_get p len pos))
+              (let lrc (get lr rc))
+              (let l (get lr val))
+              (let p0 (get lr pos))
+              (if (ne lrc (call rc_ok))
+                (do (set code lrc) (set ok (const bool false)))
+                (do
+                  (if (gt l (sub len p0))
+                    (do (set code (call rc_truncated)) (set ok (const bool false)))
+                    (do (set pos (add p0 l)))))))
+            (do))
+          (if (and ok (eq wire (const u32 1)))
+            (do
+              (if (gt (const u64 8) (sub len pos))
+                (do (set code (call rc_truncated)) (set ok (const bool false)))
+                (do (set pos (add pos (const u64 8))))))
+            (do))
+          (if (and ok (eq wire (const u32 5)))
+            (do
+              (if (gt (const u64 4) (sub len pos))
+                (do (set code (call rc_truncated)) (set ok (const bool false)))
+                (do (set pos (add pos (const u64 4))))))
+            (do))
+          (if (and ok (not (or (eq wire (const u32 0))
+                               (or (eq wire (const u32 1))
+                                   (or (eq wire (const u32 2))
+                                       (eq wire (const u32 5)))))))
+            (do (set code (call rc_invalid)) (set ok (const bool false)))
+            (do)))
+        (do))))
+    (return (make var_scan (field rc code) (field found found) (field val val))))
+
+  (type struct qscan
+    (field ok bool)
+    (field found bool)
+    (field val u64))
+
+  ;; One-byte-tag/one-byte-varint fast scanner; ok=false asks the caller to use
+  ;; the full scanner for the error/exotic path.
+  (fn quick_varint_scan
+    (inline)
+    (params (p (rawptr u8)) (len u64) (field u64))
+    (ret qscan)
+    (effects)
+    (safety unsafe)
+    (let pos (const u64 0))
+    (let found (const bool false))
+    (let val (const u64 0))
+    (let ok (const bool true))
+    (while (and ok (lt pos len)) (do
+      (let tag (call raw_byte p pos))
+      (if (ge tag (const u64 128))
+        (do (set ok (const bool false)))
+        (do
+          (set pos (add pos (const u64 1)))
+          (let num (shr tag (const u64 3)))
+          (let wire (cast wrap u32 (band tag (const u64 7))))
+          (if (or (eq num (const u64 0)) (gt num (call max_field_number)))
+            (do (set ok (const bool false)))
+            (do))
+          (if (and ok (eq wire (const u32 0)))
+            (do
+              (if (ge pos len)
+                (do (set ok (const bool false)))
+                (do
+                  (let b (call raw_byte p pos))
+                  (if (ge b (const u64 128))
+                    (do (set ok (const bool false)))
+                    (do
+                      (set pos (add pos (const u64 1)))
+                      (if (eq num field)
+                        (do (set found (const bool true)) (set val b))
+                        (do)))))))
+            (do
+              (if (and ok (eq wire (const u32 2)))
+                (do
+                  (if (ge pos len)
+                    (do (set ok (const bool false)))
+                    (do
+                      (let l (call raw_byte p pos))
+                      (if (ge l (const u64 128))
+                        (do (set ok (const bool false)))
+                        (do
+                          (set pos (add pos (const u64 1)))
+                          (if (gt l (sub len pos))
+                            (do (set ok (const bool false)))
+                            (do (set pos (add pos l)))))))))
+                (do
+                  (if (and ok (eq wire (const u32 1)))
+                    (do
+                      (if (gt (const u64 8) (sub len pos))
+                        (do (set ok (const bool false)))
+                        (do (set pos (add pos (const u64 8))))))
+                    (do
+                      (if (and ok (eq wire (const u32 5)))
+                        (do
+                          (if (gt (const u64 4) (sub len pos))
+                            (do (set ok (const bool false)))
+                            (do (set pos (add pos (const u64 4))))))
+                        (do
+                          (if ok
+                            (do (set ok (const bool false)))
+                            (do))))))))))))))
+    (return (make qscan (field ok ok) (field found found) (field val val))))
+
   (fn angrpc_field_get_int32
     (doc "Read the last varint occurrence of field as int32; missing returns found=false, value=0.")
     (params (data (rawptr u8)) (len u64) (field u32)
@@ -663,7 +858,17 @@
       (do (return (call rc_invalid_argument))) (do))
     (if (gt len (call max_input_len))
       (do (return (call rc_invalid_argument))) (do))
-    (let sc (call raw_scan_field data len (cast wrap u64 field) (const u32 0)))
+    (let qs (call quick_varint_scan data len (cast wrap u64 field)))
+    (if (get qs ok)
+      (do
+        (if (get qs found)
+          (do
+            (ptr.store out_value (cast wrap i32 (get qs val)))
+            (ptr.store out_found (const bool true)))
+          (do))
+        (return (call rc_ok)))
+      (do))
+    (let sc (call raw_scan_varint_field data len (cast wrap u64 field)))
     (let code (get sc rc))
     (if (ne code (call rc_ok)) (do (return code)) (do))
     (if (get sc found)
@@ -694,7 +899,17 @@
       (do (return (call rc_invalid_argument))) (do))
     (if (gt len (call max_input_len))
       (do (return (call rc_invalid_argument))) (do))
-    (let sc (call raw_scan_field data len (cast wrap u64 field) (const u32 0)))
+    (let qs (call quick_varint_scan data len (cast wrap u64 field)))
+    (if (get qs ok)
+      (do
+        (if (get qs found)
+          (do
+            (ptr.store out_value (cast wrap i64 (get qs val)))
+            (ptr.store out_found (const bool true)))
+          (do))
+        (return (call rc_ok)))
+      (do))
+    (let sc (call raw_scan_varint_field data len (cast wrap u64 field)))
     (let code (get sc rc))
     (if (ne code (call rc_ok)) (do (return code)) (do))
     (if (get sc found)
@@ -725,7 +940,17 @@
       (do (return (call rc_invalid_argument))) (do))
     (if (gt len (call max_input_len))
       (do (return (call rc_invalid_argument))) (do))
-    (let sc (call raw_scan_field data len (cast wrap u64 field) (const u32 0)))
+    (let qs (call quick_varint_scan data len (cast wrap u64 field)))
+    (if (get qs ok)
+      (do
+        (if (get qs found)
+          (do
+            (ptr.store out_value (get qs val))
+            (ptr.store out_found (const bool true)))
+          (do))
+        (return (call rc_ok)))
+      (do))
+    (let sc (call raw_scan_varint_field data len (cast wrap u64 field)))
     (let code (get sc rc))
     (if (ne code (call rc_ok)) (do (return code)) (do))
     (if (get sc found)
@@ -807,6 +1032,7 @@
               out_found (const bool false))))
 
   (fn field_put_varint
+    (inline)
     (params (out (rawptr-mut u8)) (cap u64) (field u32)
             (bits u64) (out_len (rawptr-mut u64)))
     (ret i64)
@@ -820,6 +1046,27 @@
             (gt (cast wrap u64 field) (call max_field_number)))
       (do (return (call rc_invalid_argument))) (do))
     (let tag (bor (shl (cast wrap u64 field) (const u64 3)) (const u64 0)))
+    ;; Fast path for one-byte tag and one-byte varint (field 1..15, value < 128).
+    (if (and (lt tag (const u64 128)) (lt bits (const u64 128)))
+      (do
+        (if (ptr.is_null out)
+          (do
+            (ptr.store out_len (const u64 2))
+            (return (call rc_buffer_too_small)))
+          (do))
+        (if (lt cap (const u64 2))
+          (do
+            (ptr.store out_len (const u64 2))
+            (return (call rc_buffer_too_small)))
+          (do))
+        (call raw_set out (const u64 0) tag)
+        (call raw_set out (const u64 1) bits)
+        (if (gt cap (const u64 2))
+          (do (call raw_set out (const u64 2) (const u64 0)))
+          (do))
+        (ptr.store out_len (const u64 2))
+        (return (call rc_ok)))
+      (do))
     (let need (add (call w_varint_size tag) (call w_varint_size bits)))
     (let pr (call out_prepare out cap need out_len))
     (if (ne pr (call rc_ok)) (do (return pr)) (do))
@@ -999,29 +1246,42 @@
     (effects)
     (safety unsafe)
     (export c)
-    (if (not (call out_reset out_len))
+    (if (ptr.is_null out_len)
+      (do (return (call rc_invalid_argument))) (do))
+    (ptr.store out_len (const u64 0))
+    (if (and (ptr.is_null out) (gt cap (const u64 0)))
       (do (return (call rc_invalid_argument))) (do))
     (if (and (ptr.is_null msg) (gt msg_len (const u64 0)))
       (do (return (call rc_invalid_argument))) (do))
-    (if (and (ptr.is_null out) (gt cap (const u64 0)))
-      (do (return (call rc_invalid_argument))) (do))
     (if (gt msg_len (call max_input_len))
       (do (return (call rc_invalid_argument))) (do))
-    (if (or (gt msg_len max_msg)
-            (gt msg_len (call frame_len_max)))
+    (if (or (gt msg_len max_msg) (gt msg_len (const u64 4294967295)))
       (do (return (call rc_too_large))) (do))
-    (let need (add (const u64 5) msg_len))
-    (let pr (call out_prepare out cap need out_len))
-    (if (ne pr (call rc_ok)) (do (return pr)) (do))
+    (let need (add msg_len (const u64 5)))
+    (if (ptr.is_null out)
+      (do
+        (ptr.store out_len need)
+        (return (call rc_buffer_too_small)))
+      (do))
+    (if (lt cap need)
+      (do
+        (ptr.store out_len need)
+        (return (call rc_buffer_too_small)))
+      (do))
     (call raw_set out (const u64 0) (const u64 0))
-    (call raw_set out (const u64 1) (band (shr msg_len (const u64 24)) (const u64 255)))
-    (call raw_set out (const u64 2) (band (shr msg_len (const u64 16)) (const u64 255)))
-    (call raw_set out (const u64 3) (band (shr msg_len (const u64 8)) (const u64 255)))
-    (call raw_set out (const u64 4) (band msg_len (const u64 255)))
+    (call raw_store_u32_le out (const u64 1)
+          (bor (shl (band msg_len (const u64 255)) (const u64 24))
+               (bor (shl (band (shr msg_len (const u64 8)) (const u64 255)) (const u64 16))
+                    (bor (shl (band (shr msg_len (const u64 16)) (const u64 255)) (const u64 8))
+                         (band (shr msg_len (const u64 24)) (const u64 255))))))
     (if (gt msg_len (const u64 0))
       (do (call raw_copy out (const u64 5) msg (const u64 0) msg_len))
       (do))
-    (return (call out_finish out cap need out_len)))
+    (if (gt cap need)
+      (do (call raw_set out need (const u64 0)))
+      (do))
+    (ptr.store out_len need)
+    (return (call rc_ok)))
 
   (fn angrpc_frame_peek
     (doc "Validate/inspect the first frame header without copying its payload.")
@@ -1057,8 +1317,9 @@
     (ret i64)
     (effects)
     (safety unsafe)
-    (if (not (call out_reset out_len))
+    (if (ptr.is_null out_len)
       (do (return (call rc_invalid_argument))) (do))
+    (ptr.store out_len (const u64 0))
     (if (not (ptr.is_null consumed))
       (do (ptr.store consumed (const u64 0))) (do))
     (if (and (ptr.is_null data) (gt len (const u64 0)))
@@ -1067,19 +1328,41 @@
       (do (return (call rc_invalid_argument))) (do))
     (if (and (ptr.is_null out) (gt cap (const u64 0)))
       (do (return (call rc_invalid_argument))) (do))
-    (let fi (call raw_frame_scan data len max_msg (const bool true) exact))
-    (let code (get fi rc))
-    (if (ne code (call rc_ok)) (do (return code)) (do))
-    (let n (get fi msg_len))
-    (let pr (call out_prepare out cap n out_len))
-    (if (ne pr (call rc_ok)) (do (return pr)) (do))
+    (if (lt len (const u64 5))
+      (do (return (call rc_truncated))) (do))
+    (let flag (call raw_byte data (const u64 0)))
+    (if (ne flag (const u64 0))
+      (do (return (call rc_flag))) (do))
+    (let n (call raw_be32 data (const u64 1)))
+    (if (gt n max_msg)
+      (do (return (call rc_too_large))) (do))
+    (if (gt n (sub len (const u64 5)))
+      (do (return (call rc_truncated))) (do))
+    (let total (add n (const u64 5)))
+    (if (and exact (ne total len))
+      (do (return (call rc_invalid))) (do))
+    (if (ptr.is_null out)
+      (do
+        (ptr.store out_len n)
+        (if (eq n (const u64 0))
+          (do (return (call rc_ok)))
+          (do (return (call rc_buffer_too_small)))))
+      (do))
+    (if (lt cap n)
+      (do
+        (ptr.store out_len n)
+        (return (call rc_buffer_too_small)))
+      (do))
     (if (gt n (const u64 0))
       (do (call raw_copy out (const u64 0) data (const u64 5) n))
       (do))
-    (let fr (call out_finish out cap n out_len))
-    (if (and (eq fr (call rc_ok)) (not (ptr.is_null consumed)))
-      (do (ptr.store consumed (get fi consumed))) (do))
-    (return fr))
+    (if (gt cap n)
+      (do (call raw_set out n (const u64 0)))
+      (do))
+    (ptr.store out_len n)
+    (if (not (ptr.is_null consumed))
+      (do (ptr.store consumed total)) (do))
+    (return (call rc_ok)))
 
   (fn angrpc_frame_decode
     (doc "Decode the first uncompressed frame; consumed reports its total byte size.")
@@ -1128,8 +1411,9 @@
     (export c)
     (if (not (ptr.is_null fail_status))
       (do (ptr.store fail_status (const i64 -1))) (do))
-    (if (not (call out_reset out_len))
+    (if (ptr.is_null out_len)
       (do (return (call rc_invalid_argument))) (do))
+    (ptr.store out_len (const u64 0))
     (if (and (ptr.is_null out) (gt cap (const u64 0)))
       (do (return (call rc_invalid_argument))) (do))
     (if (gt len (call max_input_len))
@@ -1145,22 +1429,42 @@
           (do (ptr.store fail_status (call grpc_code_invalid_argument))) (do))
         (return (call rc_invalid)))
       (do))
-    (let fi (call raw_frame_scan body len max_msg (const bool true) (const bool true)))
-    (let code (get fi rc))
-    (if (ne code (call rc_ok))
+    (if (not (ptr.is_null fail_status))
+      (do (ptr.store fail_status (call grpc_code_invalid_argument))) (do))
+    (if (lt len (const u64 5)) (do (return (call rc_truncated))) (do))
+    (let flag (call raw_byte body (const u64 0)))
+    (if (ne flag (const u64 0)) (do (return (call rc_flag))) (do))
+    (let n (call raw_be32 body (const u64 1)))
+    (if (gt n max_msg)
       (do
-        (let fs (call unary_fail_status_for code))
-        (if (and (ne fs (const i64 -1)) (not (ptr.is_null fail_status)))
-          (do (ptr.store fail_status fs)) (do))
-        (return code))
+        (if (not (ptr.is_null fail_status))
+          (do (ptr.store fail_status (call grpc_code_resource_exhausted))) (do))
+        (return (call rc_too_large)))
       (do))
-    (let n (get fi msg_len))
-    (let pr (call out_prepare out cap n out_len))
-    (if (ne pr (call rc_ok)) (do (return pr)) (do))
+    (if (gt n (sub len (const u64 5))) (do (return (call rc_truncated))) (do))
+    (if (ne (add n (const u64 5)) len) (do (return (call rc_invalid))) (do))
+    (if (not (ptr.is_null fail_status))
+      (do (ptr.store fail_status (const i64 -1))) (do))
+    (if (ptr.is_null out)
+      (do
+        (ptr.store out_len n)
+        (if (eq n (const u64 0))
+          (do (return (call rc_ok)))
+          (do (return (call rc_buffer_too_small)))))
+      (do))
+    (if (lt cap n)
+      (do
+        (ptr.store out_len n)
+        (return (call rc_buffer_too_small)))
+      (do))
     (if (gt n (const u64 0))
       (do (call raw_copy out (const u64 0) body (const u64 5) n))
       (do))
-    (return (call out_finish out cap n out_len)))
+    (if (gt cap n)
+      (do (call raw_set out n (const u64 0)))
+      (do))
+    (ptr.store out_len n)
+    (return (call rc_ok)))
 
   ;; ------------------------------------------------------------------
   ;; Status, message escaping, timeouts
@@ -1574,7 +1878,18 @@
     (if (and (ptr.is_null data) (gt len (const u64 0)))
       (do (return (call rc_invalid_argument))) (do))
     (if (gt len (call max_input_len)) (do (return (call rc_invalid_argument))) (do))
-    (let sc (call raw_scan_field data len (cast wrap u64 field) (const u32 0)))
+    (let qs (call quick_varint_scan data len (cast wrap u64 field)))
+    (if (get qs ok)
+      (do
+        (if (get qs found)
+          (do
+            (let qv32 (call w_zigzag32_decode (cast wrap u32 (get qs val))))
+            (ptr.store out_value (cast wrap i32 qv32))
+            (ptr.store out_found (const bool true)))
+          (do))
+        (return (call rc_ok)))
+      (do))
+    (let sc (call raw_scan_varint_field data len (cast wrap u64 field)))
     (let code (get sc rc))
     (if (ne code (call rc_ok)) (do (return code)) (do))
     (if (get sc found)
@@ -1603,7 +1918,18 @@
     (if (and (ptr.is_null data) (gt len (const u64 0)))
       (do (return (call rc_invalid_argument))) (do))
     (if (gt len (call max_input_len)) (do (return (call rc_invalid_argument))) (do))
-    (let sc (call raw_scan_field data len (cast wrap u64 field) (const u32 0)))
+    (let qs (call quick_varint_scan data len (cast wrap u64 field)))
+    (if (get qs ok)
+      (do
+        (if (get qs found)
+          (do
+            (let qv64 (call w_zigzag64_decode (get qs val)))
+            (ptr.store out_value qv64)
+            (ptr.store out_found (const bool true)))
+          (do))
+        (return (call rc_ok)))
+      (do))
+    (let sc (call raw_scan_varint_field data len (cast wrap u64 field)))
     (let code (get sc rc))
     (if (ne code (call rc_ok)) (do (return code)) (do))
     (if (get sc found)
@@ -1631,7 +1957,17 @@
     (if (and (ptr.is_null data) (gt len (const u64 0)))
       (do (return (call rc_invalid_argument))) (do))
     (if (gt len (call max_input_len)) (do (return (call rc_invalid_argument))) (do))
-    (let sc (call raw_scan_field data len (cast wrap u64 field) (const u32 0)))
+    (let qs (call quick_varint_scan data len (cast wrap u64 field)))
+    (if (get qs ok)
+      (do
+        (if (get qs found)
+          (do
+            (ptr.store out_value (ne (get qs val) (const u64 0)))
+            (ptr.store out_found (const bool true)))
+          (do))
+        (return (call rc_ok)))
+      (do))
+    (let sc (call raw_scan_varint_field data len (cast wrap u64 field)))
     (let code (get sc rc))
     (if (ne code (call rc_ok)) (do (return code)) (do))
     (if (get sc found)

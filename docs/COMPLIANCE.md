@@ -206,7 +206,7 @@ classified differences; the exact C ABI contract and limitations are in
 [`docs/C_API.md`](C_API.md).
 
 Full C ABI and call-semantics extension (`make capi-full-test`, latest local
-run: **215 ctypes checks + 90 C11 checks, 0 failures**): `tests/capi_full_smoke.py`
+run: **211 ctypes checks + 90 C11 checks, 0 failures**): `tests/capi_full_smoke.py`
 covers all-wire field helpers (wire 0/1/2/5, zigzag, floats/doubles, raw field
 pass-through), gzip/deflate compression and compressed frames with bomb bounds,
 metadata/status/details parsing, the full call handle (all four RPC types,

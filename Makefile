@@ -22,7 +22,7 @@ LIBSRC := src/capi.anl src/model.anl src/wire.anl src/grpc_meta.anl \
           src/grpc_status.anl src/grpc_headers.anl src/grpc_frame.anl \
           src/grpc_call.anl src/pb.anl src/schema.anl src/float_bits.anl
 
-.PHONY: all prepare build build-baseline schemas pb-oracle build-bench check fmt test pb-test grpc-test logic-test bench lib transport-lib capi-smoke capi-test capi-full-test h2-test bench-capi clean
+.PHONY: all prepare build build-baseline schemas pb-oracle build-bench check fmt test pb-test grpc-test logic-test bench lib transport-lib capi-smoke capi-test capi-full-test h2-test bench-capi bench-full clean
 
 all: build
 
@@ -135,6 +135,14 @@ $(H2_BIN): tests/h2/h2_e2e.cpp $(BUILD)/libangrpc_transport.so $(BUILD)/libangrp
 h2-test: $(H2_BIN) $(H2_SERVER_BIN) schemas
 	ulimit -S -v 2000000 2>/dev/null || true; timeout 120 ./$(H2_BIN)
 	ulimit -S -v 2000000 2>/dev/null || true; timeout 120 $(PYTHON) tests/h2/curl_h2_test.py
+
+BENCH_FULL_BIN := $(BUILD)/bench_full
+$(BENCH_FULL_BIN): tests/bench/bench_full.cpp $(BUILD)/libangrpc_transport.so $(BUILD)/libangrpc.so include/angrpc.h include/angrpc_h2.h include/angrpc_transport.h | prepare
+	$(CXX) -O3 -march=native -std=c++17 -Iinclude tests/bench/bench_full.cpp \
+		-L$(BUILD) -langrpc_transport -langrpc -Wl,-rpath,'$$ORIGIN' -o $@
+
+bench-full: $(BENCH_FULL_BIN)
+	ulimit -S -v 2000000 2>/dev/null || true; timeout 300 $(PYTHON) tests/bench/run_full_bench.py
 
 bench: build build-bench
 	./tests/bench/run_bench.sh
