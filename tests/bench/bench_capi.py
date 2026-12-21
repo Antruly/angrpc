@@ -1,0 +1,72 @@
+#!/usr/bin/env python3
+"""Run build/bench_capi and print median/min ns/op for the angrpc C ABI
+against the minimal C reference. Local microbenchmark, not HttpArena."""
+from __future__ import annotations
+
+import os
+import statistics
+import subprocess
+import sys
+
+ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+BIN = os.path.join(ROOT, "build", "bench_capi")
+
+
+def run_once(pin: bool):
+    cmd = (["taskset", "-c", "0"] if pin else []) + [BIN]
+    p = subprocess.run(cmd, capture_output=True, text=True, cwd=ROOT, timeout=60)
+    if p.returncode != 0:
+        raise SystemExit(f"bench_capi failed ({p.returncode}): {p.stderr[:400]}")
+    entries = {}
+    for line in p.stdout.splitlines():
+        parts = line.split()
+        if len(parts) == 6 and parts[0] == "entry":
+            name, iters, ns = parts[1], int(parts[3]), int(parts[5])
+            entries[name] = (iters, ns / iters)
+    return entries
+
+
+def main():
+    if not os.path.exists(BIN):
+        raise SystemExit(f"missing {BIN}; run `make bench-capi`")
+    repeats = int(os.environ.get("REPEATS", "5"))
+    pin = os.environ.get("NO_TASKSET", "") == ""
+    samples = {}
+    iters = {}
+    for _ in range(repeats):
+        res = run_once(pin)
+        for name, (it, ns) in res.items():
+            iters[name] = it
+            samples.setdefault(name, []).append(ns)
+    print(f"Runs: {repeats} repeats, median / min ns per op "
+          f"({'taskset -c 0' if pin else 'unpinned'}); angrpc C ABI vs minimal C reference")
+    print()
+    print("| entry | iters | median ns/op | min ns/op | ref/angrpc |")
+    print("| --- | ---: | ---: | ---: | ---: |")
+    order = [
+        ("capi_sum_encode", "ref_sum_encode"),
+        ("capi_sum_roundtrip", "ref_sum_roundtrip"),
+        ("capi_frame_encode_large_64k", "ref_frame_encode_large_64k"),
+        ("capi_frame_decode_large_64k", "ref_frame_decode_large_64k"),
+        ("capi_frame_encode_large_1m", "ref_frame_encode_large_1m"),
+        ("capi_frame_decode_large_1m", "ref_frame_decode_large_1m"),
+        ("capi_varint_roundtrip", "ref_varint_roundtrip"),
+    ]
+    for name, ref in order:
+        vals = samples.get(name)
+        if not vals:
+            continue
+        med = statistics.median(vals)
+        mn = min(vals)
+        ratio = "-"
+        if ref in samples:
+            ratio = f"{statistics.median(samples[ref]) / med:.2f}x"
+        print(f"| {name} | {iters[name]} | {med:.2f} | {mn:.2f} | {ratio} |")
+    missing = [n for pair in order for n in pair if n not in samples]
+    if missing:
+        print(f"missing entries: {', '.join(missing)}", file=sys.stderr)
+        sys.exit(1)
+
+
+if __name__ == "__main__":
+    main()

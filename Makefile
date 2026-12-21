@@ -18,7 +18,7 @@ JOBS ?= 2
 LIBSRC := src/capi.anl src/model.anl src/wire.anl src/grpc_meta.anl \
           src/grpc_status.anl src/grpc_headers.anl
 
-.PHONY: all prepare build build-baseline schemas pb-oracle build-bench check fmt test pb-test grpc-test logic-test bench lib capi-smoke capi-test clean
+.PHONY: all prepare build build-baseline schemas pb-oracle build-bench check fmt test pb-test grpc-test logic-test bench lib capi-smoke capi-test bench-capi clean
 
 all: build
 
@@ -106,6 +106,12 @@ capi-test: lib capi-smoke
 bench: build build-bench
 	./tests/bench/run_bench.sh
 
+bench-capi: lib $(BUILD)/bench_capi
+	ulimit -S -v 2000000 2>/dev/null || true; timeout 120 $(PYTHON) tests/bench/bench_capi.py
+
+$(BUILD)/bench_capi: include/angrpc.h tests/bench/bench_capi.c $(BUILD)/libangrpc.so
+	$(CC) -std=c11 -O3 -march=native -Iinclude tests/bench/bench_capi.c \
+		-L$(BUILD) -langrpc -Wl,-rpath,'$$ORIGIN' -o $@
 
 clean:
 	rm -rf $(BUILD)
