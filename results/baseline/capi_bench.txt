@@ -1,0 +1,14 @@
+clang -std=c11 -O3 -march=native -Iinclude tests/bench/bench_capi.c \
+	-Lbuild -langrpc -Wl,-rpath,'$ORIGIN' -o build/bench_capi
+ulimit -S -v 2000000 2>/dev/null || true; timeout 120 /usr/bin/python3.12 tests/bench/bench_capi.py
+Runs: 3 x 9 = 27 samples/entry, median / min ns per op (taskset -c 0); host load before 8.55 8.03 8.10 8/3465 3887867 / after 8.86 8.11 8.12 10/3453 3887949; angrpc C ABI vs minimal C reference
+
+| entry | iters | median ns/op | min ns/op | ref/angrpc |
+| --- | ---: | ---: | ---: | ---: |
+| capi_sum_encode | 1000000 | 20.59 | 15.18 | 0.15x |
+| capi_sum_roundtrip | 1000000 | 50.57 | 32.85 | 0.77x |
+| capi_frame_encode_large_64k | 5000 | 3191.31 | 2551.36 | 0.74x |
+| capi_frame_decode_large_64k | 5000 | 2428.09 | 2104.10 | 0.95x |
+| capi_frame_encode_large_1m | 300 | 60717.66 | 50329.29 | 0.84x |
+| capi_frame_decode_large_1m | 300 | 50573.28 | 45092.50 | 0.98x |
+| capi_varint_roundtrip | 1000000 | 29.16 | 19.26 | 0.84x |

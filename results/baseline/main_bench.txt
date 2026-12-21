@@ -1,0 +1,20 @@
+Runs: 3 x 9 alternating rounds = 27 samples per tool/entry (median / min ns per entry, taskset -c 0)
+
+| entry | iters | libprotobuf C++ (ns) | angrpc native (ns) | angrpc baseline (ns) | C++/angrpc native | C++/angrpc baseline |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| sumreq_decode | 200000 | 33.2 / 29.4 | 18.1 / 15.3 | 21.9 / 15.7 | 1.83x | 1.52x |
+| sumreq_encode | 200000 | 14.5 / 12.6 | 9.9 / 5.9 | 8.0 / 5.9 | 1.47x | 1.80x |
+| sumreply_decode | 200000 | 25.9 / 23.5 | 10.6 / 9.2 | 11.4 / 9.6 | 2.46x | 2.28x |
+| sumreply_encode | 200000 | 13.3 / 11.4 | 5.5 / 4.1 | 5.2 / 4.1 | 2.43x | 2.55x |
+| large64k_encode | 300 | 2294.9 / 2102.6 | 2292.9 / 2010.9 | 2272.1 / 2075.1 | 1.00x | 1.01x |
+| large64k_decode | 300 | 2345.2 / 2122.5 | 194.7 / 113.3 | 132.0 / 116.1 | 12.04x | 17.77x |
+| large1m_encode | 30 | 50513.2 / 46974.5 | 53426.8 / 44656.9 | 52285.7 / 47084.0 | 0.95x | 0.97x |
+| large1m_decode | 30 | 51650.2 / 43335.4 | 179.0 / 138.2 | 234.2 / 156.6 | 288.60x | 220.54x |
+| framing_encode | 500000 | 2.4 / 2.1 | 1.9 / 1.6 | 1.8 / 1.6 | 1.21x | 1.29x |
+| framing_decode | 500000 | 0.5 / 0.4 | 1.2 / 0.9 | 1.3 / 1.1 | 0.44x | 0.42x |
+| unary_pb_frame | 100000 | 52.8 / 47.3 | - | - | - | - |
+| stream_100_messages | 1000 | 3801.9 / 3450.4 | 2217.3 / 1915.0 | 2918.5 / 2015.4 | 1.71x | 1.30x |
+| framing_stream_parse | 500000 | - | 25.1 / 20.7 | 22.5 / 18.9 | - | - |
+| unary_roundtrip | 100000 | - | 240.0 / 198.2 | 241.3 / 208.8 | - | - |
+| timeout_parse | 500000 | - | 5.2 / 4.6 | 4.5 / 4.0 | - | - |
+| status_parse | 200000 | - | 13.3 / 11.0 | 15.9 / 11.3 | - | - |

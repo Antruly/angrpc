@@ -1,0 +1,63 @@
+--------------------------------------------------------------------------------
+Profile data file '/tmp/cg_pb.out' (creator: callgrind-3.22.0)
+--------------------------------------------------------------------------------
+I1 cache: 
+D1 cache: 
+LL cache: 
+Timerange: Basic block 0 - 249771760
+Trigger: Program termination
+Profiled target:  ./build/bench_pb (PID 3919296, part 1)
+Events recorded:  Ir
+Events shown:     Ir
+Event sort order: Ir
+Thresholds:       99
+Include dirs:     
+User annotated:   
+Auto-annotation:  on
+
+--------------------------------------------------------------------------------
+Ir                   
+--------------------------------------------------------------------------------
+525,801,457 (100.0%)  PROGRAM TOTALS
+
+--------------------------------------------------------------------------------
+Ir                    file:function
+--------------------------------------------------------------------------------
+525,801,457 (100.0%)  ???:0x000000000001f540 [/usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2]
+522,037,382 (99.28%)  ???:(below main) [/home/zwy/projects/angrpc-opt/build/bench_pb]
+522,037,370 (99.28%)  ./csu/../csu/libc-start.c:__libc_start_main@@GLIBC_2.34 [/usr/lib/x86_64-linux-gnu/libc.so.6]
+521,853,260 (99.25%)  ./csu/../sysdeps/nptl/libc_start_call_main.h:(below main) [/usr/lib/x86_64-linux-gnu/libc.so.6]
+521,835,474 (99.25%)  ???:main [/home/zwy/projects/angrpc-opt/build/bench_pb]
+240,975,748 (45.83%)  ./string/../sysdeps/x86_64/multiarch/memmove-vec-unaligned-erms.S:__memcpy_avx_unaligned_erms [/usr/lib/x86_64-linux-gnu/libc.so.6]
+184,461,903 (35.08%)  ???:google::protobuf::MessageLite::ParseFromArray(void const*, int) [/home/zwy/projects/wsrpc-refs/protobuf/usr/lib/x86_64-linux-gnu/libprotobuf.so.32.0.12]
+166,572,434 (31.68%)  ???:bool google::protobuf::internal::MergeFromImpl<false>(google::protobuf::stringpiece_internal::StringPiece, google::protobuf::MessageLite*, google::protobuf::MessageLite::ParseFlags) [/home/zwy/projects/wsrpc-refs/protobuf/usr/lib/x86_64-linux-gnu/libprotobuf.so.32.0.12]
+111,687,107 (21.24%)  ???:google::protobuf::MessageLite::SerializeToArray(void*, int) const [/home/zwy/projects/wsrpc-refs/protobuf/usr/lib/x86_64-linux-gnu/libprotobuf.so.32.0.12]
+ 90,728,419 (17.26%)  ???:google::protobuf::MessageLite::SerializePartialToArray(void*, int) const [/home/zwy/projects/wsrpc-refs/protobuf/usr/lib/x86_64-linux-gnu/libprotobuf.so.32.0.12]
+ 70,329,867 (13.38%)  ???:run_large(char const*, unsigned long, unsigned long) [/home/zwy/projects/angrpc-opt/build/bench_pb]
+ 45,600,000 ( 8.67%)  ???:benchmark::SumRequest::_InternalParse(char const*, google::protobuf::internal::ParseContext*) [/home/zwy/projects/angrpc-opt/build/bench_pb]
+ 41,814,056 ( 7.95%)  ???:0x00000000048d4b50 [???]
+ 38,145,710 ( 7.25%)  ???:google::protobuf::internal::EpsCopyInputStream::DoneWithCheck(char const**, int) [/home/zwy/projects/angrpc-opt/build/bench_pb]
+ 32,472,946 ( 6.18%)  ???:test::Inner::_InternalParse(char const*, google::protobuf::internal::ParseContext*) [/home/zwy/projects/angrpc-opt/build/bench_pb]
+ 32,404,105 ( 6.16%)  ???:google::protobuf::internal::InlineGreedyStringParser(std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> >*, char const*, google::protobuf::internal::ParseContext*) [/home/zwy/projects/wsrpc-refs/protobuf/usr/lib/x86_64-linux-gnu/libprotobuf.so.32.0.12]
+ 32,394,649 ( 6.16%)  ???:0x0000000004c13260 [???]
+ 32,341,045 ( 6.15%)  ???:0x00000000048d4e00 [???]
+ 32,336,875 ( 6.15%)  ???:std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> >::_M_replace(unsigned long, unsigned long, char const*, unsigned long) [/usr/lib/x86_64-linux-gnu/libstdc++.so.6.0.33]
+ 30,532,659 ( 5.81%)  ???:test::Inner::_InternalSerialize(unsigned char*, google::protobuf::io::EpsCopyOutputStream*) const [/home/zwy/projects/angrpc-opt/build/bench_pb]
+ 30,458,453 ( 5.79%)  ???:google::protobuf::io::EpsCopyOutputStream::WriteStringMaybeAliased(unsigned int, std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> > const&, unsigned char*) [/home/zwy/projects/angrpc-opt/build/bench_pb]
+ 30,427,677 ( 5.79%)  ???:google::protobuf::io::EpsCopyOutputStream::WriteStringMaybeAliasedOutline(unsigned int, std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> > const&, unsigned char*) [/home/zwy/projects/wsrpc-refs/protobuf/usr/lib/x86_64-linux-gnu/libprotobuf.so.32.0.12]
+ 30,264,000 ( 5.76%)  ???:benchmark::SumReply::_InternalParse(char const*, google::protobuf::internal::ParseContext*) [/home/zwy/projects/angrpc-opt/build/bench_pb]
+  9,289,836 ( 1.77%)  ???:benchmark::SumReply::ByteSizeLong() const [/home/zwy/projects/angrpc-opt/build/bench_pb]
+  9,110,222 ( 1.73%)  ???:benchmark::SumReply::_InternalSerialize(unsigned char*, google::protobuf::io::EpsCopyOutputStream*) const [/home/zwy/projects/angrpc-opt/build/bench_pb]
+  6,666,033 ( 1.27%)  ???:benchmark::SumRequest::_InternalSerialize(unsigned char*, google::protobuf::io::EpsCopyOutputStream*) const [/home/zwy/projects/angrpc-opt/build/bench_pb]
+  5,657,282 ( 1.08%)  ???:benchmark::SumRequest::ByteSizeLong() const [/home/zwy/projects/angrpc-opt/build/bench_pb]
+  5,443,705 ( 1.04%)  ./string/../sysdeps/x86_64/multiarch/memset-vec-unaligned-erms.S:__memset_avx2_unaligned_erms [/usr/lib/x86_64-linux-gnu/libc.so.6]
+  4,311,216 ( 0.82%)  ???:google::protobuf::Message::MaybeComputeUnknownFieldsSize(unsigned long, google::protobuf::internal::CachedSize*) const [/home/zwy/projects/wsrpc-refs/protobuf/usr/lib/x86_64-linux-gnu/libprotobuf.so.32.0.12]
+
+--------------------------------------------------------------------------------
+The following files chosen for auto-annotation could not be found:
+--------------------------------------------------------------------------------
+  ./csu/../csu/libc-start.c
+  ./csu/../sysdeps/nptl/libc_start_call_main.h
+  ./string/../sysdeps/x86_64/multiarch/memmove-vec-unaligned-erms.S
+  ./string/../sysdeps/x86_64/multiarch/memset-vec-unaligned-erms.S
+

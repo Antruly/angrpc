@@ -7,6 +7,31 @@ Entries are generated from conventional commit subjects.
 
 ## [Unreleased]
 
+### Changed
+
+- Performance (Round 7): `src/capi.anl` hot-path pass — recursive non-inlined
+  256-byte-unrolled `raw_copy_big` / `copy_finish` tail helpers, unrolled small
+  `raw_copy`, reordered/combined field getter and `field_put_varint` validation,
+  unrolled `raw_varint_get` (8+ bytes and short inputs), packed 8-byte
+  `varint_put` fast path for 7/8-byte varints on aligned buffers (with
+  corrected continuation mask and exact-cap/unaligned/NUL/quick-scanner tests;
+  `capi_smoke.py` 424 checks), and a 4-byte-unrolled packed quick field
+  scanner. Round 7 C ABI results: `capi_varint_roundtrip` 18.1→11.2 ns
+  (0.81→1.38x, target met), `capi_sum_encode` 13.9→10.9 ns, `capi_sum_roundtrip`
+  30.2→25.7 ns, large-copy lanes at the glibc memcpy floor. Added diagnostic
+  benchmark lanes: fair C++ `framing_decode_checked`, same-size raw memcpy
+  floors (`raw_memcpy_64k/1m`, `raw_memcpy_large_*`), and empty-export call
+  floors (`build/libbench_callfloor.so`); raw samples saved under
+  `results/`. Main suite: small protobuf 2.00–2.72x, stream 1.63x,
+  `framing_encode` 1.35x; `framing_decode` is 0.51x vs the unchecked 0.4 ns
+  reference but 2.1x faster than the fair validated reference; large encode
+  1.04–1.05x at the raw copy floor.
+- Tests/transport: `h2_e2e` now also runs the full suite through an OpenSSL
+  TLS 1.3 + ALPN `h2` memory-BIO pump (643 checks), and the real-socket
+  `h2_server` supports `--tls cert key` with curl/nghttp2 HTTPS checks (36
+  curl checks total). Added test-only localhost certificate/key under
+  `tests/h2/`.
+
 ### Added
 
 - Transport-neutral stream C ABI (`include/angrpc_transport.h`) and an
@@ -14,12 +39,13 @@ Entries are generated from conventional commit subjects.
   baseline `453f55c` driver API only), plus reusable gRPC-over-H2 client/server
   helpers (`include/angrpc_h2.h`, `src/transport/angrpc_grpc_h2.cpp`). New
   `make h2-test` runs an in-memory end-to-end suite (`tests/h2/h2_e2e.cpp`,
-  276 checks) covering unary/client-stream/server-stream/bidi, metadata,
+  276 base h2c checks) covering unary/client-stream/server-stream/bidi, metadata,
   gzip/deflate, deadline/cancel/RST_STREAM, 300 KiB flow control, 8-stream
-  multiplexing and keepalive PING, and an independent curl/nghttp2 HTTP/2
-  interop test over a real POSIX socket h2c harness
-  (`tests/h2/h2_server.cpp` + `tests/h2/curl_h2_test.py`, 21 checks). Documented
-  in `docs/TRANSPORT.md`.
+  multiplexing and keepalive PING; the same suite also runs through an OpenSSL
+  TLS 1.3 memory-BIO pump with certificate verification and ALPN `h2` (643
+  checks total), and `tests/h2/h2_server.cpp` gained a `--tls cert key` mode
+  tested by curl/nghttp2 over HTTPS (curl suite 36 checks: 21 h2c + 15 HTTPS).
+  Documented in `docs/TRANSPORT.md`.
 - Full call semantics and C ABI extension: `grpc_call` now supports outbound
   framing (`grpc_call_send_message` with gzip/deflate), host-driven
   deadline/timeout expiry with `DEADLINE_EXCEEDED`, local cancellation,

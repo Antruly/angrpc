@@ -1,0 +1,51 @@
+--------------------------------------------------------------------------------
+Profile data file '/tmp/cg_capi_final.out' (creator: callgrind-3.22.0)
+--------------------------------------------------------------------------------
+I1 cache: 
+D1 cache: 
+LL cache: 
+Timerange: Basic block 0 - 1277714477
+Trigger: Program termination
+Profiled target:  ./build/bench_capi (PID 3919681, part 1)
+Events recorded:  Ir
+Events shown:     Ir
+Event sort order: Ir
+Thresholds:       99
+Include dirs:     
+User annotated:   
+Auto-annotation:  on
+
+--------------------------------------------------------------------------------
+Ir                     
+--------------------------------------------------------------------------------
+2,569,921,818 (100.0%)  PROGRAM TOTALS
+
+--------------------------------------------------------------------------------
+Ir                      file:function
+--------------------------------------------------------------------------------
+2,569,921,818 (100.0%)  ???:0x000000000001f540 [/usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2]
+2,569,714,227 (99.99%)  ???:(below main) [/home/zwy/projects/angrpc-opt/build/bench_capi]
+2,569,714,215 (99.99%)  ./csu/../csu/libc-start.c:__libc_start_main@@GLIBC_2.34 [/usr/lib/x86_64-linux-gnu/libc.so.6]
+2,569,714,045 (99.99%)  ./csu/../sysdeps/nptl/libc_start_call_main.h:(below main) [/usr/lib/x86_64-linux-gnu/libc.so.6]
+2,569,711,551 (99.99%)  ???:main [/home/zwy/projects/angrpc-opt/build/bench_capi]
+1,094,982,153 (42.61%)  ./string/../sysdeps/x86_64/multiarch/memmove-vec-unaligned-erms.S:__memcpy_avx_unaligned_erms [/usr/lib/x86_64-linux-gnu/libc.so.6]
+  304,000,000 (11.83%)  ???:ref_field_get_int32 [/home/zwy/projects/angrpc-opt/build/bench_capi]
+  176,491,550 ( 6.87%)  ???:angrpc_frame_encode [/home/zwy/projects/angrpc-opt/build/libangrpc.so]
+  125,941,074 ( 4.90%)  ???:raw_copy_big [/home/zwy/projects/angrpc-opt/build/libangrpc.so]
+  116,000,000 ( 4.51%)  ???:angrpc_field_get_int32 [/home/zwy/projects/angrpc-opt/build/libangrpc.so]
+   87,774,510 ( 3.42%)  ???:angrpc_varint_get [/home/zwy/projects/angrpc-opt/build/libangrpc.so]
+   72,792,749 ( 2.83%)  ???:angrpc_varint_put [/home/zwy/projects/angrpc-opt/build/libangrpc.so]
+   72,000,000 ( 2.80%)  ???:angrpc_field_put_int32 [/home/zwy/projects/angrpc-opt/build/libangrpc.so]
+   63,393,100 ( 2.47%)  ???:angrpc_frame_decode_exact [/home/zwy/projects/angrpc-opt/build/libangrpc.so]
+   63,334,800 ( 2.46%)  ???:frame_decode_common [/home/zwy/projects/angrpc-opt/build/libangrpc.so]
+   63,205,242 ( 2.46%)  ???:copy_finish [/home/zwy/projects/angrpc-opt/build/libangrpc.so]
+   56,000,000 ( 2.18%)  ???:angrpc_parse_unary_body [/home/zwy/projects/angrpc-opt/build/libangrpc.so]
+    6,000,000 ( 0.23%)  ???:floor_field_put_int32 [/home/zwy/projects/angrpc-opt/build/libbench_callfloor.so]
+
+--------------------------------------------------------------------------------
+The following files chosen for auto-annotation could not be found:
+--------------------------------------------------------------------------------
+  ./csu/../csu/libc-start.c
+  ./csu/../sysdeps/nptl/libc_start_call_main.h
+  ./string/../sysdeps/x86_64/multiarch/memmove-vec-unaligned-erms.S
+

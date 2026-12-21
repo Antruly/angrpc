@@ -751,4 +751,223 @@ Target status: ≥1.3× met for small-message protobuf decode/encode (1.97–2.9
 streaming (1.70×) and framing encode (1.31×); **not met** for large encode
 (1.03×, copy floor), framing decode (0.50×, validation floor), and all C ABI
 microbenchmark entries (0.19–0.99×, export-boundary + validated buffer
-semantics or copy floor). No claim of "全面超越" is made.
+semantics or copy floor). No claim of full superiority is made.
+
+## Round 7: C ABI / framing / copy-floor pass and TLS H2 tests
+
+Round 7 keeps all benchmark workloads, iteration counts and the alternating
+protocol unchanged. Raw samples and summaries are saved in `results/baseline/`
+and `results/final/` (`main_bench_raw.tsv`, `capi_bench_raw.tsv`,
+`full_bench_raw.tsv`, and the `callgrind_*` tables).
+
+Changes measured here:
+
+- **C ABI hot paths (`src/capi.anl`).** Split the big copy helper out of small
+  callers via a recursive `raw_copy_big` (256-byte unrolled copy loop) and a
+  recursive `copy_finish` tail-call helper, preventing inlining of the vector
+  loop into `frame_encode`/`parse_unary_body`; unrolled the small `raw_copy`
+  byte cases; combined getter argument checks and moved the null-data early
+  return; unrolled `raw_varint_get` for 8+ byte and short inputs (no slow loop
+  call for 7-byte values); added a packed 8-byte `angrpc_varint_put` path for
+  7/8-byte varints on aligned buffers, with a corrected continuation mask
+  verified by new exact-cap/unaligned tests; replaced the quick field scanner
+  with a packed value/sentinel result and a two-pair (4-byte) unrolled loop.
+- **Tests.** `tests/capi_smoke.py` gained packed varint (7/8-byte, exact cap,
+  unaligned, trailing NUL) and quick-scanner tail/odd/4-pair cases: **424
+  checks** (was 413), 0 failures.
+- **Benchmarks.** Added fair/diagnostic lanes: C++ `framing_decode_checked`
+  (runtime-opaque `total`, same call shape/checks and checked payload tap as
+  the angrpc loop), C++ `raw_memcpy_64k`/`raw_memcpy_1m`, C ABI
+  `raw_memcpy_large_64k`/`_1m`, and empty-export call-floor lanes via
+  `build/libbench_callfloor.so` (`floor_sum_encode`,
+  `floor_sum_roundtrip`, `floor_varint_roundtrip`). The existing reference
+  lanes (`framing_decode`, minimal C `ref_*`) are unchanged.
+- **Transport tests.** `h2_e2e` now runs every existing scenario twice: once
+  over the in-memory h2c pump and once through an OpenSSL TLS 1.3 memory-BIO
+  pump with certificate verification and ALPN `h2` (643 checks). `h2_server`
+  gained `--tls cert key` and `curl_h2_test.py` runs independent curl/nghttp2
+  HTTPS/ALPN-h2 checks over a real loopback TCP socket (36 checks, 21 h2c + 15
+  HTTPS). No independent gRPC implementation is installed; no gRPC-to-gRPC
+  throughput/ratio is claimed.
+
+### Main microbenchmark (3 x 9 alternating rounds)
+
+Command: `REPEATS=3 ROUNDS=9 ./tests/bench/run_bench.sh`. Host load
+`8.05 7.98 8.31` before / `7.88 7.95 8.30` after; 27 samples/tool/entry;
+median / min ns per operation:
+
+| entry | iters | libprotobuf C++ (ns) | angrpc native (ns) | angrpc baseline (ns) | C++/native | C++/baseline |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| sumreq_decode | 200000 | 29.6 / 27.8 | 14.8 / 14.0 | 15.4 / 14.4 | 2.00x | 1.92x |
+| sumreq_encode | 200000 | 12.4 / 11.5 | 5.7 / 5.5 | 5.8 / 5.4 | 2.15x | 2.14x |
+| sumreply_decode | 200000 | 23.2 / 21.2 | 9.0 / 8.8 | 9.4 / 9.0 | 2.56x | 2.47x |
+| sumreply_encode | 200000 | 11.0 / 10.2 | 4.1 / 3.7 | 4.2 / 3.9 | 2.72x | 2.66x |
+| large64k_encode | 300 | 2086.4 / 1988.4 | 1991.5 / 1910.9 | 2010.5 / 1915.8 | 1.05x | 1.04x |
+| large64k_decode | 300 | 2117.0 / 2023.6 | 110.8 / 105.3 | 113.8 / 105.9 | 19.11x | 18.61x |
+| large1m_encode | 30 | 44890.4 / 41508.3 | 43364.8 / 40598.7 | 44267.6 / 41282.8 | 1.04x | 1.01x |
+| large1m_decode | 30 | 42872.6 / 39471.9 | 131.2 / 119.4 | 133.2 / 121.7 | 326.86x | 321.87x |
+| framing_encode | 500000 | 2.0 / 1.9 | 1.5 / 1.4 | 1.5 / 1.4 | 1.35x | 1.32x |
+| framing_decode | 500000 | 0.4 / 0.4 | 0.9 / 0.8 | 1.1 / 1.0 | 0.51x | 0.42x |
+| framing_decode_checked | 500000 | 1.9 / 1.8 | - | - | - | - |
+| raw_memcpy_64k | 2000 | 2071.9 / 1965.4 | - | - | - | - |
+| raw_memcpy_1m | 200 | 45429.4 / 42871.8 | - | - | - | - |
+| unary_pb_frame | 100000 | 46.5 / 44.4 | - | - | - | - |
+| stream_100_messages | 1000 | 3187.0 / 3060.5 | 1952.3 / 1790.0 | 1934.0 / 1848.5 | 1.63x | 1.65x |
+| framing_stream_parse | 500000 | - | 20.6 / 19.2 | 18.6 / 17.2 | - | - |
+| unary_roundtrip | 100000 | - | 195.5 / 185.7 | 199.9 / 188.6 | - | - |
+| timeout_parse | 500000 | - | 4.5 / 4.1 | 3.9 / 3.7 | - | - |
+| status_parse | 200000 | - | 11.0 / 10.3 | 11.1 / 10.3 | - | - |
+
+**Framing decode status.** Against the original trivial C++ reference
+(`framing_decode`, reads the header and `frame[5]` with no validation) the
+ratio remains 0.51x (0.9 ns vs 0.4 ns); that reference performs strictly less
+work, so this is not a like-for-like 1.3x target. The added fair reference
+`framing_decode_checked` keeps the same call shape (offset 0, runtime-opaque
+`total` as the message length), performs the bounds/header/flag/declared-fit
+checks and a checked payload-byte tap: it measures **1.9 ns median / 1.8 ns
+min** vs angrpc **0.9 / 0.8 ns**, so the angrpc loop is **2.1x faster than the
+fair validated reference**. A standalone callgrind probe of the two reference
+loops (1,000,000 iterations) measured 7.89 Ir/op trivial and 24.89 Ir/op
+checked (including loop/barrier overhead); angrpc's unchanged
+`grpc_frame_peek` loop was 14.5 Ir/op in the Round 5 count. Meeting 1.3x
+against the unchecked reference would require executing fewer than the 4
+loads/branches it performs while still validating; it is not comparable.
+
+**Large encode / copy floor.** `large64k_encode` is 1991.5 ns median vs
+same-size raw `memcpy` **2071.9 ns** (min 1965.4 ns), and libprotobuf C++
+2086.4 ns; `large1m_encode` is 43364.8 ns vs raw `memcpy` **45429.4 ns**
+(min 42871.8 ns) and libprotobuf 44890.4 ns. Both encoders perform exactly one
+payload copy (`bytes.copy_from_str` -> `llvm.memmove`); angrpc matches or
+slightly beats the raw copy floor in this run. Reaching 1.3x over libprotobuf
+would require <=1604.9 ns for 64 KiB and <=34531 ns for 1 MiB, below the
+measured same-size raw copy floor (min 1965.4 ns / 42871.8 ns). The C ABI
+`raw_copy_big` 256-byte unrolled loop is at 0.90-1.0x of the C reference
+copy floor (see below); no faster copy primitive exists in the AnLang snapshot.
+
+### C ABI microbenchmark (3 x 9 alternating passes)
+
+Command: `REPEATS=3 ROUNDS=9 make bench-capi`. Host load `7.45 8.14 8.42`
+before / `7.81 8.20 8.44` after; 27 samples/entry. Ratio is minimal inlined C
+reference / angrpc C ABI:
+
+| entry | iters | median ns/op | min ns/op | ref/angrpc |
+| --- | ---: | ---: | ---: | ---: |
+| capi_sum_encode | 1000000 | 10.92 | 9.73 | 0.25x |
+| capi_sum_roundtrip | 1000000 | 25.70 | 22.16 | 0.93x |
+| capi_frame_encode_large_64k | 5000 | 2298.14 | 1987.16 | 0.85x |
+| capi_frame_decode_large_64k | 5000 | 2298.50 | 1983.16 | 0.80x |
+| capi_frame_encode_large_1m | 300 | 45017.63 | 39755.44 | 0.93x |
+| capi_frame_decode_large_1m | 300 | 43610.97 | 38102.90 | 0.93x |
+| capi_varint_roundtrip | 1000000 | 11.16 | 10.29 | 1.38x |
+
+| diagnostic floor lane | iters | median ns/op | min ns/op | meaning |
+| --- | ---: | ---: | ---: | --- |
+| raw_memcpy_large_64k | 5000 | 1809.74 | 1605.53 | same-size glibc memcpy |
+| raw_memcpy_large_1m | 300 | 39324.43 | 34408.65 | same-size glibc memcpy |
+| floor_sum_encode | 1000000 | 8.48 | 7.78 | 3 empty exported calls (put,put,frame) |
+| floor_sum_roundtrip | 1000000 | 12.18 | 10.52 | 5 empty exported calls |
+| floor_varint_roundtrip | 1000000 | 4.63 | 4.08 | 2 empty exported calls |
+
+Round 6 -> Round 7 C ABI medians: `capi_sum_encode` 13.9 -> 10.9 ns,
+`capi_sum_roundtrip` 30.2 -> 25.7 ns, `capi_varint_roundtrip` 18.1 -> 11.2 ns
+(ratio 0.81 -> 1.38x, **met**), `capi_frame_encode_large_64k` 2252 -> 2298 ns
+(width within noise; raw copy loop unrolled 256 B), decode 64k 1877 -> 2299
+(noisy high-load run; min 1687 -> 1983), 1m encode 45177 -> 45018, decode
+39693 -> 43611 (min 34122 -> 38103). Callgrind on the final `build/bench_capi`
+(2.57 G Ir total, saved in `results/final/callgrind_capi_*.txt`) gives
+`field_get_int32` **58.0 Ir/op** (ref 152.0), `field_put_int32` **24.0**,
+`parse_unary_body` **56.0**, `varint_get` **87.8**, `varint_put` **72.8**,
+`frame_encode` **56.5** average (2.0M small calls dominate), `raw_copy_big`
+125.9M Ir over the 64 KiB/1 MiB frame copies.
+
+**C ABI target status (>=1.3x):** `capi_varint_roundtrip` **met** (1.38x);
+all other lanes **not met**. Hard floors:
+
+- `capi_sum_encode` 0.25x: its three empty exported calls alone cost
+  **7.78 ns min / 8.48 ns median** (`floor_sum_encode`), while the inlined
+  unchecked C reference is ~2.7 ns; even zero-work calls cannot beat 1.3x.
+- `capi_sum_roundtrip` 0.93x: five empty exported calls cost **10.52 ns min /
+  12.18 ns median**; adding validated parse/scan/put/frame work yields 22-26
+  ns vs reference ~24 ns. The C reference inlines unchecked operations; the
+  exported ABI must validate buffer pointers/sizes and encode into two-stage
+  caller buffers on every call.
+- Large frame lanes 0.80-0.93x: the reference uses glibc `memcpy`; same-size
+  raw `memcpy` minimises at 1605.5 ns (64 KiB) / 34408.7 ns (1 MiB), while
+  angrpc minima are 1987/38103 ns. Reaching 1.3x would require an encode/decode
+  copy faster than raw `memcpy`; impossible with one mandatory copy.
+
+### Full-feature benchmark (3 x 9 alternating passes)
+
+Command: `REPEATS=3 ROUNDS=9 make bench-full`; source
+`tests/bench/bench_full.cpp`; host load `7.81 8.20 8.44` before /
+`7.59 8.13 8.41` after (27 samples/entry). Absolute/internal baselines; no
+independent gRPC peer is installed.
+
+| entry | iters | median ns/op | min ns/op | ops/s (median) | callgrind Ir/op |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| cabi_call_unary | 20000 | 2806.1 | 2518.9 | 356362 | 22,286.8 |
+| cabi_stream_100 | 500 | 47996.7 | 42522.6 | 20835 | 469,094.3 (100-msg batch) |
+| cabi_large64k | 300 | 64181.1 | 57610.6 | 15581 | 159,129.7 |
+| cabi_compress_gzip_4k | 2000 | 58430.7 | 51350.2 | 17114 | 256,617.6 |
+| cabi_decompress_gzip_4k | 10000 | 7341.3 | 6664.1 | 136216 | 44,114.8 |
+| cabi_metadata_build_validate | 20000 | 926.8 | 851.4 | 1079017 | 10,085.4 |
+| cabi_cancel | 20000 | 950.6 | 871.7 | 1052009 | 7,884.2 |
+| cabi_deadline | 20000 | 1002.9 | 925.2 | 997134 | 8,238.3 |
+| cabi_status_details | 50000 | 1793.7 | 1689.6 | 557496 | 15,961.8 |
+| h2_unary_echo | 2000 | 26003.8 | 23749.1 | 38456 | 183,807.5 |
+| h2_stream_10 | 300 | 33471.4 | 30126.2 | 29876 | 208,555.9 |
+| h2_large64k_echo | 60 | 629897.1 | 557695.7 | 1588 | 2,278,781.7 |
+| h2_multiplex_8 | 100 | 162745.4 | 145823.0 | 6145 batches/s (~49.2k calls/s) | 1,113,563.8 (batch) |
+| h2_ping | 2000 | 1586.9 | 1318.0 | 630154 | 7,879.4 |
+
+Internal same-host ratios (not independent references): H2 unary / C ABI
+unary 9.27x (26.0 vs 2.81 us); H2 64 KiB echo / C ABI 64 KiB send 9.81x
+(630 vs 64.2 us); H2 10-message stream / C ABI 100-message batch raw 0.70x,
+per-message normalized 6.97x. The full-benchmark Ir counts were re-measured
+with callgrind on the final `build/bench_full` (3.70 G Ir total, saved in
+`results/final/callgrind_full_inclusive.txt`) and are unchanged from Round 6
+because that benchmark path was not modified.
+
+### Callgrind / evidence files (Round 7)
+
+- `results/final/callgrind_pb_inclusive.txt` (525.8M Ir total),
+  `callgrind_angrpc_inclusive.txt` (666.6M Ir total): full main benchmark
+  binaries re-profiled (the Round 5 14.5 Ir/op `framing_decode` loop count is
+  inherited for unchanged code; the checked/trivial reference probe measured
+  24.89 vs 7.89 Ir/op).
+- `results/final/callgrind_capi_inclusive.txt` / `_self.txt` (2.57 G Ir):
+  C ABI per-call Ir above.
+- `results/final/callgrind_full_inclusive.txt` (3.70 G Ir): full-feature Ir.
+- `results/final/*.tsv`: all 27 raw ns/op samples per entry from the 3 x 9
+  runs; `results/baseline/` holds the pre-Round-7 baseline summaries.
+- `results/final/main_bench_3x9.txt`, `capi_bench_3x9.txt`,
+  `full_bench_3x9.txt`: raw summary outputs.
+
+### Verification summary for Round 7
+
+- `make check`, `make build`, `make lib`, `make transport-lib`: pass.
+- `make logic-test`: pass; `make pb-test`: cases=5225 mismatches=0 (exact_enc
+  1326 / lenient 291 in this run); `make grpc-test`: 962 checks, 0 failures.
+- `make capi-test`: 424 ctypes + 96 C11 checks, 0 failures (new packed-varint
+  and quick-scanner edge tests included).
+- `make capi-full-test`: 211 ctypes + 90 C11 checks, 0 failures.
+- `make h2-test`: `h2_e2e` 643 checks (in-memory h2c pass 276 + TLS 1.3/ALPN h2
+  pass with certificate verification), 0 failures; `curl_h2_test.py` 36 checks
+  (21 POSIX-socket h2c + 15 HTTPS/ALPN-h2 via curl 8.5.0/nghttp2 1.59.0),
+  0 failures.
+- `make bench-capi` (3 x 9), `run_bench.sh` (3 x 9), `make bench-full`
+  (3 x 9), callgrind on `bench_pb`, `bench_angrpc`, `bench_capi`,
+  `bench_full`: completed; raw results saved under `results/final/`.
+
+Target status: >=1.3x met for small-message protobuf decode/encode
+(2.00-2.72x), streaming (1.63x), framing encode (1.35x), and
+`capi_varint_roundtrip` (1.38x). **Not met**: `large64k_encode` 1.05x /
+`large1m_encode` 1.04x (same-size raw memcpy floor, one mandatory copy);
+`framing_decode` 0.51x vs the unchecked 0.4 ns reference (2.1x faster than the
+fair validated 1.9 ns reference); `capi_sum_encode` 0.25x (empty-call floor
+7.78 ns > reference ~2.7 ns); `capi_sum_roundtrip` 0.93x (empty-call floor
+10.52 ns + validated work); large C ABI frame lanes 0.80-0.93x (one copy vs
+glibc memcpy floor). No claim of full superiority is made. Independent gRPC
+throughput comparison remains unmeasured (no grpc C++/Python/Go implementation
+is installed); TLS/socket coverage is functional (TLS 1.3 pump + real-socket
+curl/nghttp2), not an independent gRPC throughput benchmark.

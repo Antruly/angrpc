@@ -34,19 +34,24 @@ verification:
     with `send_response_headers`, `send_message` (identity/gzip/deflate),
     `send_trailers` or `send_trailers_only`. Trailers are sent as a final
     HEADERS block with END_STREAM; a missing `grpc-status` is not invented.
-- `tests/h2/h2_e2e.cpp` — in-memory wire pump covering all four RPC shapes,
-  metadata (ASCII and `-bin`), gzip request + deflate response, trailers-only
-  error with `grpc-status-details-bin`, deadline expiry and explicit cancel
-  with RST_STREAM(CANCEL) propagation, a 300 KiB message with 32 KiB initial
-  windows (multi-frame DATA + WINDOW_UPDATE flow control), 8 concurrently
-  multiplexed streams, and keepalive PING/ACK. **276 checks, 0 failures.**
+- `tests/h2/h2_e2e.cpp` — wire pump covering all four RPC shapes, metadata
+  (ASCII and `-bin`), gzip request + deflate response, trailers-only error
+  with `grpc-status-details-bin`, deadline expiry and explicit cancel with
+  RST_STREAM(CANCEL) propagation, a 300 KiB message with 32 KiB initial windows
+  (multi-frame DATA + WINDOW_UPDATE flow control), 8 concurrently multiplexed
+  streams, and keepalive PING/ACK. The suite runs twice: over the in-memory
+  h2c pump (276 base checks) and through an OpenSSL TLS 1.3 memory-BIO pump
+  with server-certificate verification and ALPN `h2` negotiated on both ends.
+  **643 checks, 0 failures.**
 - `tests/h2/h2_server.cpp` + `tests/h2/curl_h2_test.py` — real POSIX socket
-  h2c server harness (no libuv/libuvcpp) exercised by an independent HTTP/2
-  client implementation: `curl 8.5.0` linked with `nghttp2/1.59.0`. It checks
-  `HTTP/2 200`, decoded headers, trailers (`grpc-status`, `grpc-message`,
-  `grpc-status-details-bin`), raw gRPC response framing bytes, a 130,000-byte
-  echo frame over HTTP/2 flow control, and an unimplemented-method trailer
-  status. **21 checks, 0 failures.**
+  server harness (no libuv/libuvcpp) with h2c and `--tls cert key` modes, using
+  OpenSSL for the TLS listener, exercised by an independent HTTP/2 client:
+  `curl 8.5.0` linked with `nghttp2/1.59.0`. It checks HTTP/2 200, decoded
+  headers, trailers (`grpc-status`, `grpc-message`, `grpc-status-details-bin`),
+  raw gRPC response framing bytes, a 100-130 KB echo frame over HTTP/2 flow
+  control, and an unimplemented-method trailer status. **36 checks, 0
+  failures** (21 POSIX-socket h2c + 15 HTTPS/ALPN-h2 with a self-signed
+  localhost test certificate).
 
 ## Running
 
@@ -65,18 +70,22 @@ No independent gRPC implementation is installed on this host (`grpc_cpp_plugin`,
 `grpc_python_plugin`, `go`, and Python `grpc` are absent). The end-to-end
 verification therefore consists of:
 
-1. the in-memory and socket loopback tests through libanhttp2 (above), and
+1. the in-memory h2c and TLS 1.3 pump tests plus the socket loopback tests
+   through libanhttp2 (above), and
 2. independent HTTP/2 protocol interoperability with curl/nghttp2 against the
    raw gRPC framing bytes (headers, DATA, trailers, status/message/details,
-   flow control >64 KiB).
+   flow control >64 KiB), over both POSIX-socket h2c and HTTPS with ALPN h2.
 
 It does **not** claim wire-level interoperability with a gRPC C++/Go/Python
 implementation in this environment.
 
 ## Boundaries
 
-- h2c only in the shipped adapter and harness; TLS is outside the library and
-  would be supplied by a TLS socket/transport layer around `feed`/`drain`.
+- h2c only in the shipped adapter itself; TLS is outside the core library and
+  transport adapter and is supplied around `feed`/`drain` by the test harness
+  (OpenSSL TLS 1.3 memory-BIO pump in `h2_e2e`, `--tls` listener in
+  `h2_server`). The test certificate/key under `tests/h2/` are localhost
+  test-only material.
 - No server push, retries/hedging, interceptors, load balancing, health
   checking, reflection or generated service stubs.
 - `angrpc_transport_*` is a test/sample transport integration; the core

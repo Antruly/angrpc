@@ -1,0 +1,129 @@
+--------------------------------------------------------------------------------
+Profile data file '/tmp/cg_full_final.out' (creator: callgrind-3.22.0)
+--------------------------------------------------------------------------------
+I1 cache: 
+D1 cache: 
+LL cache: 
+Timerange: Basic block 0 - 988364720
+Trigger: Program termination
+Profiled target:  ./build/bench_full (PID 3921804, part 1)
+Events recorded:  Ir
+Events shown:     Ir
+Event sort order: Ir
+Thresholds:       99
+Include dirs:     
+User annotated:   
+Auto-annotation:  on
+
+--------------------------------------------------------------------------------
+Ir                     
+--------------------------------------------------------------------------------
+3,700,863,329 (100.0%)  PROGRAM TOTALS
+
+--------------------------------------------------------------------------------
+Ir                      file:function
+--------------------------------------------------------------------------------
+3,700,863,329 (100.0%)  ???:0x000000000001f540 [/usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2]
+3,698,740,295 (99.94%)  ???:(below main) [/home/zwy/projects/angrpc-opt/build/bench_full]
+3,698,740,283 (99.94%)  ./csu/../csu/libc-start.c:__libc_start_main@@GLIBC_2.34 [/usr/lib/x86_64-linux-gnu/libc.so.6]
+3,698,719,153 (99.94%)  ./csu/../sysdeps/nptl/libc_start_call_main.h:(below main) [/usr/lib/x86_64-linux-gnu/libc.so.6]
+3,698,704,890 (99.94%)  ???:main [/home/zwy/projects/angrpc-opt/build/bench_full]
+  798,092,371 (21.57%)  ???:bench_cabi_status_details [/home/zwy/projects/angrpc-opt/build/bench_full]
+  735,139,783 (19.86%)  ???:angrpc__grpc_status__grpc_status_parse [/home/zwy/projects/angrpc-opt/build/libangrpc.so]
+  539,303,104 (14.57%)  ./malloc/./malloc/malloc.c:malloc [/usr/lib/x86_64-linux-gnu/libc.so.6]
+  513,465,589 (13.87%)  ???:angrpc_compress [/home/zwy/projects/angrpc-opt/build/libangrpc.so]
+  513,235,284 (13.87%)  ???:bench_cabi_compress_gzip [/home/zwy/projects/angrpc-opt/build/bench_full]
+  510,355,763 (13.79%)  ???:std__zlib__gzip_compress_or [/home/zwy/projects/angrpc-opt/build/libangrpc.so]
+  508,725,920 (13.75%)  ???:anl_gzip_compress [/home/zwy/projects/angrpc-opt/build/libangrpc.so]
+  445,735,012 (12.04%)  ???:bench_cabi_call_unary [/home/zwy/projects/angrpc-opt/build/bench_full]
+  441,147,799 (11.92%)  ???:bench_cabi_decompress_gzip [/home/zwy/projects/angrpc-opt/build/bench_full]
+  440,759,549 (11.91%)  ???:angrpc_decompress [/home/zwy/projects/angrpc-opt/build/libangrpc.so]
+  417,446,822 (11.28%)  ???:std__zlib__gzip_decompress_or [/home/zwy/projects/angrpc-opt/build/libangrpc.so]
+  406,345,222 (10.98%)  ???:anl_gzip_decompress [/home/zwy/projects/angrpc-opt/build/libangrpc.so]
+  385,804,824 (10.42%)  ???:inflate [/usr/lib/x86_64-linux-gnu/libz.so.1.3]
+  369,041,568 ( 9.97%)  ???:deflate [/usr/lib/x86_64-linux-gnu/libz.so.1.3]
+  368,312,062 ( 9.95%)  ???:0x0000000000008a20 [/usr/lib/x86_64-linux-gnu/libz.so.1.3]
+  367,614,908 ( 9.93%)  ???:bench_h2_unary_echo [/home/zwy/projects/angrpc-opt/build/bench_full]
+  357,416,525 ( 9.66%)  ???:pump_once(H2Env&) [/home/zwy/projects/angrpc-opt/build/bench_full]
+  348,820,793 ( 9.43%)  ./malloc/./malloc/malloc.c:free [/usr/lib/x86_64-linux-gnu/libc.so.6]
+  329,744,315 ( 8.91%)  ???:anl_bytes_new_from_raw [/home/zwy/projects/anhttp2/build/libanhttp2.so]
+  277,874,992 ( 7.51%)  ./malloc/./malloc/malloc.c:_int_malloc [/usr/lib/x86_64-linux-gnu/libc.so.6]
+  276,250,831 ( 7.46%)  ???:angrpc_call_send_message [/home/zwy/projects/angrpc-opt/build/libangrpc.so]
+  257,444,803 ( 6.96%)  ???:angrpc__grpc_headers__grpc_request_headers_validate [/home/zwy/projects/angrpc-opt/build/libangrpc.so]
+  234,547,133 ( 6.34%)  ???:bench_cabi_stream_100 [/home/zwy/projects/angrpc-opt/build/bench_full]
+  226,724,456 ( 6.13%)  ./malloc/./malloc/malloc.c:_int_free [/usr/lib/x86_64-linux-gnu/libc.so.6]
+  216,060,782 ( 5.84%)  ???:angrpc_status_message_from_meta [/home/zwy/projects/angrpc-opt/build/libangrpc.so]
+  209,060,723 ( 5.65%)  ???:angrpc_status_details_from_meta [/home/zwy/projects/angrpc-opt/build/libangrpc.so]
+  201,708,254 ( 5.45%)  ???:bench_cabi_metadata [/home/zwy/projects/angrpc-opt/build/bench_full]
+  198,459,942 ( 5.36%)  ???:crc32 [/usr/lib/x86_64-linux-gnu/libz.so.1.3]
+  198,201,933 ( 5.36%)  ???:crc32_z [/usr/lib/x86_64-linux-gnu/libz.so.1.3]
+  195,157,402 ( 5.27%)  ???:angrpc_call_begin_request [/home/zwy/projects/angrpc-opt/build/libangrpc.so]
+  189,306,175 ( 5.12%)  ???:angrpc_status_parse_meta [/home/zwy/projects/angrpc-opt/build/libangrpc.so]
+  186,330,637 ( 5.03%)  ???:copy_str_to_out_fast [/home/zwy/projects/angrpc-opt/build/libangrpc.so]
+  181,558,527 ( 4.91%)  ???:angrpc_status_details_code_from_meta [/home/zwy/projects/angrpc-opt/build/libangrpc.so]
+  179,277,815 ( 4.84%)  ???:angrpc_transport_feed [/home/zwy/projects/angrpc-opt/build/libangrpc_transport.so]
+  179,179,465 ( 4.84%)  ???:(anonymous namespace)::tp_feed(void*, unsigned char const*, unsigned long, unsigned long*) [/home/zwy/projects/angrpc-opt/build/libangrpc_transport.so]
+  173,305,909 ( 4.68%)  ./string/../sysdeps/x86_64/multiarch/memmove-vec-unaligned-erms.S:__memcpy_avx_unaligned_erms [/usr/lib/x86_64-linux-gnu/libc.so.6]
+  165,114,510 ( 4.46%)  ???:angrpc_grpc_server_feed [/home/zwy/projects/angrpc-opt/build/libangrpc_transport.so]
+  164,766,447 ( 4.45%)  ???:bench_cabi_deadline [/home/zwy/projects/angrpc-opt/build/bench_full]
+  164,719,339 ( 4.45%)  ???:angrpc_grpc_client_feed [/home/zwy/projects/angrpc-opt/build/libangrpc_transport.so]
+  161,739,175 ( 4.37%)  ???:(anonymous namespace)::feed_chunk((anonymous namespace)::Anhttp2Transport*, unsigned char const*, unsigned long) [/home/zwy/projects/angrpc-opt/build/libangrpc_transport.so]
+  160,662,647 ( 4.34%)  ???:angrpc_call_on_headers [/home/zwy/projects/angrpc-opt/build/libangrpc.so]
+  157,683,264 ( 4.26%)  ???:bench_cabi_cancel [/home/zwy/projects/angrpc-opt/build/bench_full]
+  156,894,741 ( 4.24%)  ./string/../sysdeps/x86_64/multiarch/memset-vec-unaligned-erms.S:__memset_avx2_unaligned_erms [/usr/lib/x86_64-linux-gnu/libc.so.6]
+  151,616,650 ( 4.10%)  ???:angrpc__grpc_status__grpc_message_unescape [/home/zwy/projects/angrpc-opt/build/libangrpc.so]
+  145,766,581 ( 3.94%)  ???:angrpc_call_on_data [/home/zwy/projects/angrpc-opt/build/libangrpc.so]
+  136,726,904 ( 3.69%)  ???:bench_h2_large64k [/home/zwy/projects/angrpc-opt/build/bench_full]
+  136,316,075 ( 3.68%)  ???:deflateInit2_ [/usr/lib/x86_64-linux-gnu/libz.so.1.3]
+  133,960,298 ( 3.62%)  ???:angrpc_meta_add [/home/zwy/projects/angrpc-opt/build/libangrpc.so]
+  133,793,796 ( 3.62%)  ???:deflateReset [/usr/lib/x86_64-linux-gnu/libz.so.1.3]
+  131,172,486 ( 3.54%)  ???:0x0000000004ecf1b0 [???]
+  113,676,300 ( 3.07%)  ???:angrpc__grpc_meta__grpc_meta_bin_valid [/home/zwy/projects/angrpc-opt/build/libangrpc.so]
+  111,356,379 ( 3.01%)  ???:bench_h2_multiplex_8 [/home/zwy/projects/angrpc-opt/build/bench_full]
+   98,468,261 ( 2.66%)  ???:angrpc__grpc_status__grpc_status_resolve [/home/zwy/projects/angrpc-opt/build/libangrpc.so]
+   95,895,762 ( 2.59%)  ???:raw_to_string [/home/zwy/projects/angrpc-opt/build/libangrpc.so]
+   95,843,898 ( 2.59%)  ???:0x0000000000006020 [/usr/lib/x86_64-linux-gnu/libz.so.1.3]
+   94,708,680 ( 2.56%)  ???:angrpc_call_new [/home/zwy/projects/angrpc-opt/build/libangrpc.so]
+   93,610,000 ( 2.53%)  ???:0x00000000000037b0 [/usr/lib/x86_64-linux-gnu/libz.so.1.3]
+   86,997,826 ( 2.35%)  ???:angrpc__grpc_call__gc_fail_status [/home/zwy/projects/angrpc-opt/build/libangrpc.so]
+   78,543,777 ( 2.12%)  ???:angrpc_call_on_trailers [/home/zwy/projects/angrpc-opt/build/libangrpc.so]
+   71,306,030 ( 1.93%)  ???:(anonymous namespace)::copy_event_bytes_anhttp2(long, unsigned long, bool, unsigned long, bool, std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> >*) [/home/zwy/projects/angrpc-opt/build/libangrpc_transport.so]
+   67,989,978 ( 1.84%)  ???:0x0000000000005430 [/usr/lib/x86_64-linux-gnu/libz.so.1.3]
+   64,519,943 ( 1.74%)  ???:angrpc_call_status_code [/home/zwy/projects/angrpc-opt/build/libangrpc.so]
+   62,566,780 ( 1.69%)  ???:bench_h2_stream_10 [/home/zwy/projects/angrpc-opt/build/bench_full]
+   62,522,628 ( 1.69%)  ???:angrpc_grpc_server_send_message [/home/zwy/projects/angrpc-opt/build/libangrpc_transport.so]
+   62,010,239 ( 1.68%)  ???:conn_submit_headers_impl [/home/zwy/projects/anhttp2/build/libanhttp2.so]
+   55,759,229 ( 1.51%)  ???:angrpc_call_free [/home/zwy/projects/angrpc-opt/build/libangrpc.so]
+   55,478,100 ( 1.50%)  ???:angrpc_grpc_client_open_call [/home/zwy/projects/angrpc-opt/build/libangrpc_transport.so]
+   53,863,790 ( 1.46%)  ???:angrpc_request_headers_validate [/home/zwy/projects/angrpc-opt/build/libangrpc.so]
+   52,727,464 ( 1.42%)  ???:angrpc__grpc_call__gc_push_event [/home/zwy/projects/angrpc-opt/build/libangrpc.so]
+   51,299,348 ( 1.39%)  ???:anhttp2__conn__conn_driver_flush [/home/zwy/projects/anhttp2/build/libanhttp2.so]
+   51,293,340 ( 1.39%)  ???:angrpc__grpc_headers__grpc_response_headers_validate [/home/zwy/projects/angrpc-opt/build/libangrpc.so]
+   50,771,615 ( 1.37%)  ???:angrpc__grpc_frame__grpc_frame_encode_compressed [/home/zwy/projects/angrpc-opt/build/libangrpc.so]
+   50,696,898 ( 1.37%)  ???:angrpc_grpc_server_send_response_headers [/home/zwy/projects/angrpc-opt/build/libangrpc_transport.so]
+   49,570,000 ( 1.34%)  ???:0x00000000000024c0 [/usr/lib/x86_64-linux-gnu/libz.so.1.3]
+   49,346,555 ( 1.33%)  ???:angrpc__grpc_frame__grpc_frame_build [/home/zwy/projects/angrpc-opt/build/libangrpc.so]
+   48,117,697 ( 1.30%)  ???:angrpc_grpc_client_send_message [/home/zwy/projects/angrpc-opt/build/libangrpc_transport.so]
+   47,738,912 ( 1.29%)  ???:bench_cabi_large64k [/home/zwy/projects/angrpc-opt/build/bench_full]
+   46,833,115 ( 1.27%)  ???:conn_copy_event_header [/home/zwy/projects/anhttp2/build/libanhttp2.so]
+   45,941,002 ( 1.24%)  ???:anhttp2_conn_feed [/home/zwy/projects/anhttp2/build/libanhttp2.so]
+   45,721,073 ( 1.24%)  ???:angrpc_call_check_timeout [/home/zwy/projects/angrpc-opt/build/libangrpc.so]
+   43,920,753 ( 1.19%)  ???:copy_from_string [/home/zwy/projects/anhttp2/build/libanhttp2.so]
+   42,416,753 ( 1.15%)  ???:angrpc_call_cancel [/home/zwy/projects/angrpc-opt/build/libangrpc.so]
+   42,212,248 ( 1.14%)  ???:angrpc_grpc_server_send_trailers [/home/zwy/projects/angrpc-opt/build/libangrpc_transport.so]
+   41,020,161 ( 1.11%)  ???:angrpc__grpc_meta__grpc_meta_add [/home/zwy/projects/angrpc-opt/build/libangrpc.so]
+   37,281,610 ( 1.01%)  ???:angrpc_grpc_client_get_call [/home/zwy/projects/angrpc-opt/build/libangrpc_transport.so]
+   37,232,039 ( 1.01%)  ???:angrpc_transport_send_headers [/home/zwy/projects/angrpc-opt/build/libangrpc_transport.so]
+   37,162,519 ( 1.00%)  ???:(anonymous namespace)::tp_send_headers(void*, unsigned long, angrpc_transport_header const*, unsigned long, bool) [/home/zwy/projects/angrpc-opt/build/libangrpc_transport.so]
+   37,132,119 ( 1.00%)  ???:angrpc_transport_send_data [/home/zwy/projects/angrpc-opt/build/libangrpc_transport.so]
+   36,998,139 ( 1.00%)  ???:(anonymous namespace)::tp_send_data(void*, unsigned long, unsigned char const*, unsigned long, bool) [/home/zwy/projects/angrpc-opt/build/libangrpc_transport.so]
+
+--------------------------------------------------------------------------------
+The following files chosen for auto-annotation could not be found:
+--------------------------------------------------------------------------------
+  ./csu/../csu/libc-start.c
+  ./csu/../sysdeps/nptl/libc_start_call_main.h
+  ./malloc/./malloc/malloc.c
+  ./string/../sysdeps/x86_64/multiarch/memmove-vec-unaligned-erms.S
+  ./string/../sysdeps/x86_64/multiarch/memset-vec-unaligned-erms.S
+

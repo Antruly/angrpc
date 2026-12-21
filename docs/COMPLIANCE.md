@@ -191,7 +191,7 @@ vectors. Six suites run (latest local run: **962 checks, 0 failures**):
    reset/limits; event sequences; and split-invariance of call `on_data`
    streams (whole, byte-by-byte, 3-byte chunks).
 
-C ABI smoke suites (`make capi-test`, latest local run: **413 ctypes checks +
+C ABI smoke suites (`make capi-test`, latest local run: **424 ctypes checks +
 96 C11 checks, 0 failures**): `tests/capi_smoke.py` exercises varint and
 field/frame boundaries and errors, missing/duplicate/unknown wire fields,
 string UTF-8 vs raw bytes, size-query/buffer-too-small/NUL buffer semantics,
@@ -220,14 +220,18 @@ same categories from pure C. AnLang `logic_test` adds call deadline/cancel/RST/
 bidi/compressed-send checks.
 
 HTTP/2 transport adapter and end-to-end verification (`make h2-test`):
-`tests/h2/h2_e2e.cpp` (276 checks) exercises the transport-neutral interface
+`tests/h2/h2_e2e.cpp` (643 checks) exercises the transport-neutral interface
 with the libanhttp2 C ABI adapter across unary and all streaming RPC shapes,
 metadata, gzip/deflate, trailer-only errors/details, deadline/cancel
 RST_STREAM propagation, 300 KiB flow control with 32 KiB windows, 8-stream
-multiplexing and keepalive PING; `tests/h2/h2_server.cpp` is a POSIX-socket h2c
-harness checked by independent HTTP/2 client `curl 8.5.0` with `nghttp2/1.59.0`
-(`tests/h2/curl_h2_test.py`, 21 checks: headers, trailers, raw gRPC framing
-bytes, 130 KB flow-control echo, trailers-only error/status). No independent
+multiplexing and keepalive PING, running the whole suite once over the
+in-memory h2c wire pump (276 base checks) and once through an OpenSSL TLS 1.3
+memory-BIO pump with certificate verification and ALPN `h2`;
+`tests/h2/h2_server.cpp` is a POSIX-socket harness with h2c and `--tls` modes,
+checked by independent HTTP/2 client `curl 8.5.0` with `nghttp2/1.59.0`
+(`tests/h2/curl_h2_test.py`, 36 checks: 21 POSIX-socket h2c plus 15
+HTTPS/ALPN-h2 checks covering headers, trailers, raw gRPC framing bytes,
+100-130 KB flow-control echo, and trailers-only error/status). No independent
 gRPC implementation is installed on this host, so gRPC-to-gRPC wire interop is
 not claimed; details are in [`docs/TRANSPORT.md`](TRANSPORT.md).
 

@@ -1,0 +1,26 @@
+clang++ -O3 -march=native -std=c++17 -Iinclude tests/bench/bench_full.cpp \
+	-Lbuild -langrpc_transport -langrpc -Wl,-rpath,'$ORIGIN' -o build/bench_full
+ulimit -S -v 2000000 2>/dev/null || true; timeout 300 /usr/bin/python3.12 tests/bench/run_full_bench.py
+Runs: 3 x 9 alternating passes = 27 samples/entry; taskset -c 0; host load before 8.86 8.11 8.12 11/3444 3887966 / after 8.90 8.17 8.14 10/3438 3888086
+
+| entry | iters | median ns/op | min ns/op | ops/s (median) | notes |
+| --- | ---: | ---: | ---: | ---: | --- |
+| cabi_call_unary | 20000 | 3122.7 | 2966.1 | 320235 | C ABI client+server unary call handles, no transport |
+| cabi_stream_100 | 500 | 55439.0 | 49543.2 | 18038 | bidi call handles, 100 messages each way per op |
+| cabi_large64k | 300 | 72180.4 | 66825.3 | 13854 | 64 KiB call send_message encode (identity) |
+| cabi_compress_gzip_4k | 2000 | 66776.6 | 61961.7 | 14975 | zlib gzip compress 4 KiB via C ABI |
+| cabi_decompress_gzip_4k | 10000 | 8375.5 | 7630.8 | 119396 | zlib gzip decompress 4 KiB via C ABI |
+| cabi_metadata_build_validate | 20000 | 1045.5 | 975.3 | 956465 | meta_new/add x7/serialize/request header validate |
+| cabi_cancel | 20000 | 1105.7 | 994.8 | 904372 | call new+begin_request+cancel+take_rst+free |
+| cabi_deadline | 20000 | 1172.0 | 1108.5 | 853212 | call new+begin_request+set_timeout+check_expired+free |
+| cabi_status_details | 50000 | 2042.5 | 1959.1 | 489599 | parse status/message/details/code from trailers meta |
+| h2_unary_echo | 2000 | 29957.1 | 28174.7 | 33381 | in-memory libanhttp2 pair unary echo round trip |
+| h2_stream_10 | 300 | 38350.0 | 34830.2 | 26076 | in-memory H2 server-streaming echo, 10 messages per call |
+| h2_large64k_echo | 60 | 698091.8 | 676299.4 | 1432 | in-memory H2 unary echo with 64 KiB message |
+| h2_multiplex_8 | 100 | 178368.8 | 169150.8 | 5606 | 8 concurrent unary calls per batched op on one H2 connection |
+| h2_ping | 2000 | 1728.4 | 1466.2 | 578585 | H2 keepalive PING -> PING ACK round trip |
+
+Internal same-host baseline ratios (not independent references):
+- H2 adapter unary / C ABI call unary: raw 9.59x, normalized 9.59x (h2_unary_echo=29957.1 ns/op, cabi_call_unary=3122.7 ns/op)
+- H2 64 KiB echo / C ABI 64 KiB send: raw 9.67x, normalized 9.67x (h2_large64k_echo=698091.8 ns/op, cabi_large64k=72180.4 ns/op)
+- H2 10-msg stream / C ABI 100-msg batch: raw 0.69x, normalized 6.92x (h2_stream_10=38350.0 ns/op, cabi_stream_100=55439.0 ns/op)

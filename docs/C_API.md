@@ -8,7 +8,7 @@ depends only on libc/runtime (`ldd build/libangrpc.so` shows `libc.so.6` and
 
 ```sh
 make lib            # anlangc build --shared --cpu native src/capi.anl -o build/libangrpc.so
-make capi-test      # legacy ctypes smoke (413 checks) + C11 smoke (96 checks)
+make capi-test      # legacy ctypes smoke (424 checks) + C11 smoke (96 checks)
 make capi-full-test # full ABI ctypes suite (211 checks) + full C11 suite (90 checks)
 make bench-capi     # optional local microbenchmark vs a minimal C reference
 ```
@@ -178,7 +178,7 @@ value_len, value bytes` records (same as the core API and `tests/grpc_test.py`).
 
 `make capi-test` runs both tests under `ulimit -v 2 GiB` / 60 s timeouts:
 
-- `tests/capi_smoke.py` (ctypes, **413 checks, 0 failures**): varint boundaries
+- `tests/capi_smoke.py` (ctypes, **424 checks, 0 failures**): varint boundaries
   and malformed inputs; int32/int64/uint64 boundaries including negative
   sign-extended 10-byte values; missing/duplicate/wrong-wire/unknown field
   scanning; string UTF-8 and raw bytes; size queries, buffer-too-small
@@ -188,7 +188,8 @@ value_len, value bytes` records (same as the core API and `tests/grpc_test.py`).
   vectors; status names/resolution; escaping/unescaping roundtrips and
   permissive vectors; timeout parse/format vectors; metadata builder and
   validation vectors; request/response header validation vectors from
-  `tests/grpc_test.py`.
+  `tests/grpc_test.py`; packed 7/8-byte `varint_put` exact-cap/unaligned/NUL
+  cases and quick field-scanner tail/odd/4-pair cases.
 - `tests/capi_c_smoke.c` (C11, compiled with
   `clang -std=c11 -O2 -Wall -Wextra -Werror`, **96 checks, 0 failures**):
   header/enum layout, varints, sum request/response byte vectors, field error
@@ -329,52 +330,69 @@ result. Ratio is reference / angrpc (<1 means angrpc is slower).
 
 | Entry | iters | median ns/op | min ns/op | ref/angrpc |
 | --- | ---: | ---: | ---: | ---: |
-| `capi_sum_encode` (two `put_int32` + `frame_encode`) | 1,000,000 | 13.85 | 12.30 | 0.19x |
-| `capi_sum_roundtrip` (unary parse + two get + reply put/encode) | 1,000,000 | 30.20 | 26.34 | 0.88x |
-| `capi_frame_encode_large_64k` | 5,000 | 2252.50 | 2007.52 | 0.82x |
-| `capi_frame_decode_large_64k` | 5,000 | 1877.09 | 1686.82 | 0.94x |
-| `capi_frame_encode_large_1m` | 300 | 45177.41 | 38517.11 | 0.89x |
-| `capi_frame_decode_large_1m` | 300 | 39692.84 | 34122.16 | 0.99x |
-| `capi_varint_roundtrip` | 1,000,000 | 18.07 | 15.94 | 0.81x |
+| `capi_sum_encode` (two `put_int32` + `frame_encode`) | 1,000,000 | 10.92 | 9.73 | 0.25x |
+| `capi_sum_roundtrip` (unary parse + two get + reply put/encode) | 1,000,000 | 25.70 | 22.16 | 0.93x |
+| `capi_frame_encode_large_64k` | 5,000 | 2298.14 | 1987.16 | 0.85x |
+| `capi_frame_decode_large_64k` | 5,000 | 2298.50 | 1983.16 | 0.80x |
+| `capi_frame_encode_large_1m` | 300 | 45017.63 | 39755.44 | 0.93x |
+| `capi_frame_decode_large_1m` | 300 | 43610.97 | 38102.90 | 0.93x |
+| `capi_varint_roundtrip` | 1,000,000 | 11.16 | 10.29 | 1.38x |
+
+Diagnostic floor lanes (`build/libbench_callfloor.so` + same-size memcpy):
+
+| lane | iters | median ns/op | min ns/op | meaning |
+| --- | ---: | ---: | ---: | --- |
+| `raw_memcpy_large_64k` | 5,000 | 1809.74 | 1605.53 | glibc memcpy floor |
+| `raw_memcpy_large_1m` | 300 | 39324.43 | 34408.65 | glibc memcpy floor |
+| `floor_sum_encode` | 1,000,000 | 8.48 | 7.78 | 3 empty exported calls |
+| `floor_sum_roundtrip` | 1,000,000 | 12.18 | 10.52 | 5 empty exported calls |
+| `floor_varint_roundtrip` | 1,000,000 | 4.63 | 4.08 | 2 empty exported calls |
 
 Latest run: 3 × 9 = 27 samples/entry, `taskset -c 0`, host load
-`6.92 7.11 6.78` before / `7.16 7.16 6.80` after. Round 6 optimizations in
-`src/capi.anl` (inline hot helpers, one-byte fast paths for `field_put_varint`,
-lean varint field scanners with a one-byte-tag/one-byte-varint fast path, direct
-frame encode/decode/parse checks, unchecked 2-byte frame encoding, `clz`-based
-varint length) improved `capi_sum_roundtrip` from 0.58x to 0.88x (53→30 ns),
-`capi_sum_encode` from 0.14x to 0.19x (21→14 ns) and `capi_varint_roundtrip`
-from 0.75x to 0.81x (22→18 ns).
+`7.45 8.14 8.42` before / `7.81 8.20 8.44` after. Round 7 optimizations in
+`src/capi.anl`: split the 256-byte-unrolled big copy out of small callers via
+recursive `raw_copy_big`/`copy_finish`, unrolled small `raw_copy` byte cases,
+reordered/combined getter and `field_put_varint` validation, unrolled
+`raw_varint_get` for 8+ byte and short inputs, added a packed 8-byte
+`varint_put` fast path for 7/8-byte varints on aligned buffers (continuation
+mask corrected and covered by exact-cap/unaligned/NUL tests), and replaced the
+quick field scanner with a packed sentinel result and 4-byte unrolled loop.
+Round 6 -> Round 7 medians: sum encode 13.9 -> 10.9 ns, sum roundtrip 30.2 ->
+25.7 ns, varint roundtrip 18.1 -> 11.2 ns (0.81 -> 1.38x, target met), large
+64 KiB encode 2252 -> 2298 ns / decode 1877 -> 2299 ns (high-load run; min
+1987/1983), 1 MiB encode 45177 -> 45018 / decode 39693 -> 43611.
 
 Remaining gaps and root causes:
 
-- **Small C ABI calls (0.19–0.88x).** The minimal C reference inlines every
-  operation into the benchmark loop with no error/buffer checks (~3 ns for two
-  field puts plus frame encode). Every angrpc call crosses a shared-library
-  export boundary and enforces the two-stage buffer contract (NULL/zero checks,
-  size/store `out_len`, trailing NUL, field-number/limit validation, and
-  trailing byte semantics). Callgrind inclusive counts for the current library
-  are 31 Ir per `field_put_int32`, 103 Ir per `field_get_int32`, 102.5 Ir per
-  4-byte `frame_encode`, 106 Ir per `parse_unary_body`, 85 Ir per
-  `varint_put` and 179 Ir per `varint_get`; even with an empty body, five
-  cross-library calls cannot match an inlined unchecked loop.
-- **Large encode/decode (0.82–0.99x).** Both sides perform one memory copy;
-  angrpc's inlined 128-byte AVX copy loop is within 1–18% of glibc's
-  `memcpy`/`memmove` (same-core floor measured 2025 ns for 64 KiB and 45.9 µs
-  for 1 MiB), so no algorithmic headroom remains without a faster copy
-  primitive than the runtime provides.
+- **Small C ABI calls (0.25–0.93x, except varint 1.38x).** The minimal C
+  reference inlines every operation into the benchmark loop with no
+  error/buffer checks (~2.7 ns for two field puts plus frame encode; ~24 ns for
+  the roundtrip). Every angrpc call crosses a shared-library export boundary
+  and enforces the two-stage buffer contract. The empty-call floor lanes show
+  3 exported calls cost 7.78 ns min / 8.48 ns median and 5 exported calls cost
+  10.52 ns min / 12.18 ns median before any validation/copy, so
+  `capi_sum_encode` cannot reach 1.3x at all; `capi_sum_roundtrip` remains
+  0.93x with 22.16 ns min (floor 10.52 ns + validated scans/put/frame).
+  Callgrind on the final `build/bench_capi` gives `field_get_int32` 58.0 Ir/op
+  (C reference 152.0), `field_put_int32` 24.0, `parse_unary_body` 56.0,
+  `varint_get` 87.8, `varint_put` 72.8, and `frame_encode` 56.5 average Ir per
+  call (2.0M small calls dominate).
+- **Large encode/decode (0.80–0.93x).** Both sides perform one memory copy;
+  same-size raw `memcpy` minima are 1605.5 ns (64 KiB) and 34408.7 ns
+  (1 MiB), while angrpc's recursive 256-byte-unrolled copy gives 1987/38103 ns
+  minima. Reaching 1.3x would require a copy faster than raw `memcpy`.
 - **Full ABI / H2 benchmarks.** `make bench-full` (`tests/bench/bench_full.cpp`
   + `run_full_bench.py`) reports absolute/internal baselines (no independent
-  gRPC implementation installed): 3 × 9 runs give `cabi_call_unary` 2.80 µs/op
-  (357k calls/s), `cabi_stream_100` 48.4 µs/100-msg batch, `cabi_large64k`
-  65.5 µs, gzip compress/decompress 4 KiB 59.3 µs / 7.65 µs, metadata
-  build+validate 959 ns, cancel 1.01 µs, deadline 1.05 µs, status/details
-  1.87 µs; in-memory libanhttp2 pair: `h2_unary_echo` 26.6 µs/op (37.6k RPS),
-  `h2_stream_10` 34.5 µs/call, `h2_large64k_echo` 644 µs, `h2_multiplex_8`
-  159 µs/batch (6.3k batches/s, ~50k calls/s), `h2_ping` 1.49 µs. Internal
-  same-host ratios: H2 unary / direct C ABI unary 9.48×, H2 64 KiB echo /
-  C ABI 64 KiB send 9.83×. Callgrind inclusive Ir/op is documented in
-  `docs/BENCHMARKS.md`.
+  gRPC implementation installed): 3 × 9 runs give `cabi_call_unary` 2.81 µs/op
+  (356k calls/s), `cabi_stream_100` 48.0 µs/100-msg batch, `cabi_large64k`
+  64.2 µs, gzip compress/decompress 4 KiB 58.4 µs / 7.34 µs, metadata
+  build+validate 927 ns, cancel 951 ns, deadline 1.00 µs, status/details
+  1.79 µs; in-memory libanhttp2 pair: `h2_unary_echo` 26.0 µs/op (38.5k RPS),
+  `h2_stream_10` 33.5 µs/call, `h2_large64k_echo` 630 µs, `h2_multiplex_8`
+  163 µs/batch (6.1k batches/s, ~49k calls/s), `h2_ping` 1.59 µs. Internal
+  same-host ratios: H2 unary / direct C ABI unary 9.27×, H2 64 KiB echo /
+  C ABI 64 KiB send 9.81×. Callgrind inclusive Ir/op is documented in
+  `docs/BENCHMARKS.md`; raw samples are under `results/final/`.
 
 ## Limitations
 
