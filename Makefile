@@ -15,8 +15,10 @@ export ANLANG_CLANG
 
 BUILD := build
 JOBS ?= 2
+LIBSRC := src/capi.anl src/model.anl src/wire.anl src/grpc_meta.anl \
+          src/grpc_status.anl src/grpc_headers.anl
 
-.PHONY: all prepare build build-baseline schemas pb-oracle build-bench check fmt test pb-test grpc-test logic-test bench clean
+.PHONY: all prepare build build-baseline schemas pb-oracle build-bench check fmt test pb-test grpc-test logic-test bench lib capi-smoke capi-test clean
 
 all: build
 
@@ -65,6 +67,7 @@ check:
 	$(ANLANGC) check tests/pb_driver.anl
 	$(ANLANGC) check tests/grpc_driver.anl
 	$(ANLANGC) check tests/bench/bench_angrpc.anl
+	$(ANLANGC) check src/capi.anl
 
 fmt: prepare
 	@for f in src/*.anl tests/*.anl tests/bench/*.anl; do \
@@ -83,8 +86,26 @@ grpc-test: build schemas
 
 test: logic-test pb-test grpc-test
 
+lib: $(BUILD)/libangrpc.so
+
+$(BUILD)/libangrpc.so: $(LIBSRC) include/angrpc.h | prepare
+	$(ANLANGC) build --shared --cpu native src/capi.anl -o $@
+
+capi-smoke: lib
+	ulimit -S -v 2000000 2>/dev/null || true; timeout 60 $(PYTHON) tests/capi_smoke.py
+
+capi-test: lib capi-smoke
+	@if command -v $(CC) >/dev/null 2>&1; then \
+		$(CC) -std=c11 -O2 -Wall -Wextra -Werror -Iinclude tests/capi_c_smoke.c \
+			-L$(BUILD) -langrpc -Wl,-rpath,'$$ORIGIN' -o $(BUILD)/capi_c_smoke && \
+		(ulimit -S -v 2000000 2>/dev/null || true; timeout 60 ./$(BUILD)/capi_c_smoke); \
+	else \
+		echo "capi-test: C compiler '$(CC)' not found; skipped C smoke"; \
+	fi
+
 bench: build build-bench
 	./tests/bench/run_bench.sh
+
 
 clean:
 	rm -rf $(BUILD)
