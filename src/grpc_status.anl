@@ -49,17 +49,34 @@
     (field digits u64))
 
   (fn gs_streq
+    (inline)
     (params (a string) (b string))
     (ret bool)
-    (effects)
+    (effects alloc)
     (let n (str.len a))
     (if (ne n (str.len b)) (do (return (const bool false))) (do))
-    (let i (const u64 0))
-    (while (lt i n) (do
-      (if (ne (str.byte_at a i) (str.byte_at b i))
-        (do (return (const bool false)))
-        (do))
-      (set i (add i (const u64 1)))))
+    (if (eq n (const u64 0)) (do (return (const bool true))) (do))
+    (if (ge n (const u64 8))
+      (do
+        (let i (const u64 0))
+        (while (le (add i (const u64 8)) n) (do
+          (if (ne (str.load_u64_le_unchecked a i)
+                  (str.load_u64_le_unchecked b i))
+            (do (return (const bool false))) (do))
+          (set i (add i (const u64 8)))))
+        (if (lt i n)
+          (do
+            (let j (sub n (const u64 8)))
+            (if (ne (str.load_u64_le_unchecked a j)
+                    (str.load_u64_le_unchecked b j))
+              (do (return (const bool false))) (do)))
+          (do)))
+      (do
+        (let si (const u64 0))
+        (while (lt si n) (do
+          (if (ne (str.byte_at_unchecked a si) (str.byte_at_unchecked b si))
+            (do (return (const bool false))) (do))
+          (set si (add si (const u64 1)))))))
     (return (const bool true)))
 
   (fn gs_hex_val
@@ -120,11 +137,11 @@
     (let hb (bytes.new (add n (const u64 4))))
     (let i (const u64 0))
     (while (lt i n) (do
-      (let c (str.byte_at msg i))
+      (let c (cast wrap u8 (str.byte_at_unchecked msg i)))
       (if (and (eq c (const u8 37)) (le (add i (const u64 2)) (sub n (const u64 1))))
         (do
-          (let hi (call gs_hex_val (str.byte_at msg (add i (const u64 1)))))
-          (let lo (call gs_hex_val (str.byte_at msg (add i (const u64 2)))))
+          (let hi (call gs_hex_val (cast wrap u8 (str.byte_at_unchecked msg (add i (const u64 1))))))
+          (let lo (call gs_hex_val (cast wrap u8 (str.byte_at_unchecked msg (add i (const u64 2))))))
           (if (and (ge hi (const i64 0)) (ge lo (const i64 0)))
             (do
               (let b (bor (shl (cast wrap u32 hi) (const u32 4)) (cast wrap u32 lo)))
@@ -334,14 +351,14 @@
     (doc "Parse a non-negative decimal status string; returns -1 on invalid/overflow.")
     (params (s string))
     (ret i64)
-    (effects)
+    (effects alloc)
     (let n (str.len s))
     (if (eq n (const u64 0)) (do (return (const i64 -1))) (do))
     (let i (const u64 0))
     (let val (const u64 0))
     (let ok (const bool true))
     (while (and ok (lt i n)) (do
-      (let c (cast wrap u64 (str.byte_at s i)))
+      (let c (cast wrap u64 (str.byte_at_unchecked s i)))
       (if (or (lt c (const u64 48)) (gt c (const u64 57)))
         (do (set ok (const bool false)))
         (do
@@ -397,9 +414,10 @@
       (if (not (get e ok))
         (do (set err (call grpc_err_meta_value)) (set pos n))
         (do
-          (let nm (str.slice meta (get e name_off) (get e name_len)))
+          (let nl (get e name_len))
+          (let nm (str.slice meta (get e name_off) nl))
           (let vl (str.slice meta (get e val_off) (get e val_len)))
-          (if (call gs_streq nm "grpc-status")
+          (if (and (eq nl (const u64 11)) (call gs_streq nm "grpc-status"))
             (do
               (if seen_status
                 (do (set err (call grpc_err_meta_duplicate)))
@@ -409,13 +427,13 @@
                   (set raw_code pv)
                   (if (lt pv (const i64 0)) (do (set bad_status (const bool true))) (do)))))
             (do))
-          (if (call gs_streq nm "grpc-message")
+          (if (and (eq nl (const u64 12)) (call gs_streq nm "grpc-message"))
             (do
               (if seen_msg
                 (do (set err (call grpc_err_meta_duplicate)))
                 (do (set seen_msg (const bool true)) (set msg_v (call grpc_message_unescape vl)))))
             (do))
-          (if (call gs_streq nm "grpc-status-details-bin")
+          (if (and (eq nl (const u64 23)) (call gs_streq nm "grpc-status-details-bin"))
             (do
               (if seen_det
                 (do (set err (call grpc_err_meta_duplicate)))
