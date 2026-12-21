@@ -63,7 +63,9 @@ typedef enum angrpc_rc {
     ANGRPC_ERR_INVALID = -5,
     ANGRPC_ERR_TOO_LARGE = -6,
     ANGRPC_ERR_FLAG = -7,
-    ANGRPC_ERR_UTF8 = -8
+    ANGRPC_ERR_UTF8 = -8,
+    ANGRPC_ERR_SCHEMA = -9,
+    ANGRPC_ERR_NOT_FOUND = -10
 } angrpc_rc;
 
 /* Canonical gRPC status codes (grpc-status). */
@@ -302,6 +304,279 @@ int64_t angrpc_meta_serialize(angrpc_meta h, uint8_t *out, size_t cap,
                               size_t *out_len);
 int64_t angrpc_meta_validate(angrpc_meta h);
 void angrpc_meta_free(angrpc_meta h);
+
+
+/*
+ * Full-wire protobuf field helpers (wire types 0/1/2/5).
+ *
+ * The legacy int32/int64/uint64/string/bytes getters above remain unchanged.
+ * These additions cover fixed32/sfixed32/float (wire 5), fixed64/sfixed64/
+ * double (wire 1), zigzag sint32/sint64 and bool, plus raw field pass-through
+ * for unknown-field re-emission. Last occurrence wins; wrong wire type for a
+ * field number is treated as absent (unknown-field skip rules).
+ */
+int64_t angrpc_field_get_fixed32(const uint8_t *data, size_t len,
+                                 uint32_t field, uint32_t *out_value,
+                                 bool *out_found);
+int64_t angrpc_field_get_fixed64(const uint8_t *data, size_t len,
+                                 uint32_t field, uint64_t *out_value,
+                                 bool *out_found);
+int64_t angrpc_field_get_float(const uint8_t *data, size_t len,
+                               uint32_t field, float *out_value,
+                               bool *out_found);
+int64_t angrpc_field_get_double(const uint8_t *data, size_t len,
+                                uint32_t field, double *out_value,
+                                bool *out_found);
+int64_t angrpc_field_get_sint32(const uint8_t *data, size_t len,
+                                uint32_t field, int32_t *out_value,
+                                bool *out_found);
+int64_t angrpc_field_get_sint64(const uint8_t *data, size_t len,
+                                uint32_t field, int64_t *out_value,
+                                bool *out_found);
+int64_t angrpc_field_get_bool(const uint8_t *data, size_t len,
+                              uint32_t field, bool *out_value,
+                              bool *out_found);
+int64_t angrpc_field_put_fixed32(uint8_t *out, size_t cap, uint32_t field,
+                                 uint32_t value, size_t *out_len);
+int64_t angrpc_field_put_fixed64(uint8_t *out, size_t cap, uint32_t field,
+                                 uint64_t value, size_t *out_len);
+int64_t angrpc_field_put_float(uint8_t *out, size_t cap, uint32_t field,
+                               float value, size_t *out_len);
+int64_t angrpc_field_put_double(uint8_t *out, size_t cap, uint32_t field,
+                                double value, size_t *out_len);
+int64_t angrpc_field_put_sint32(uint8_t *out, size_t cap, uint32_t field,
+                                int32_t value, size_t *out_len);
+int64_t angrpc_field_put_sint64(uint8_t *out, size_t cap, uint32_t field,
+                                int64_t value, size_t *out_len);
+int64_t angrpc_field_put_bool(uint8_t *out, size_t cap, uint32_t field,
+                              bool value, size_t *out_len);
+int64_t angrpc_field_get_raw(const uint8_t *data, size_t len, uint32_t field,
+                             uint8_t *out, size_t cap, size_t *out_len,
+                             bool *out_found);
+
+/*
+ * Compression and compressed gRPC frames.
+ *
+ * encoding is 0 identity, 1 gzip, 2 deflate/zlib. Decompression is bounded by
+ * max_out/max_msg to reject decompression bombs. angrpc_frame_decode_ext()
+ * handles both compressed flag 0 (raw copy, max_msg check) and 1
+ * (decompress with max_msg bound; flag 1 with encoding 0 is invalid).
+ * On malformed compressed data these return ANGRPC_ERR_INVALID, on output
+ * limit violations ANGRPC_ERR_TOO_LARGE, on bad compressed flag
+ * ANGRPC_ERR_FLAG, and on truncated frames ANGRPC_ERR_TRUNCATED.
+ */
+int64_t angrpc_compress(uint32_t encoding, const uint8_t *src, size_t src_len,
+                        uint8_t *out, size_t cap, size_t *out_len);
+int64_t angrpc_decompress(uint32_t encoding, const uint8_t *src,
+                          size_t src_len, uint64_t max_out, uint8_t *out,
+                          size_t cap, size_t *out_len);
+int64_t angrpc_frame_encode_compressed(const uint8_t *msg, size_t msg_len,
+                                       uint32_t encoding, uint64_t max_msg,
+                                       uint8_t *out, size_t cap,
+                                       size_t *out_len);
+int64_t angrpc_frame_decode_ext(const uint8_t *data, size_t len,
+                                uint32_t encoding, uint64_t max_msg,
+                                uint8_t *out, size_t cap, size_t *out_len,
+                                uint64_t *consumed, uint32_t *out_flag);
+
+/*
+ * Flattened metadata / status introspection.
+ *
+ * Metadata is the same flattened record list as above. angrpc_meta_count()
+ * counts entries, angrpc_meta_get() returns the first value for a name.
+ * angrpc_status_parse_meta() extracts code/has_status/err from trailers;
+ * details accessors return base64-decoded google.rpc.Status bytes and its
+ * embedded message/status code.
+ */
+int64_t angrpc_meta_count(const uint8_t *meta, size_t meta_len,
+                          uint64_t *out_count);
+int64_t angrpc_meta_get(const uint8_t *meta, size_t meta_len,
+                        const uint8_t *name, size_t name_len,
+                        uint8_t *out, size_t cap, size_t *out_len,
+                        bool *out_found);
+int64_t angrpc_status_parse_meta(const uint8_t *meta, size_t meta_len,
+                                 int64_t *out_code, bool *out_has_status,
+                                 int64_t *out_err);
+int64_t angrpc_status_message_from_meta(const uint8_t *meta, size_t meta_len,
+                                        uint8_t *out, size_t cap,
+                                        size_t *out_len, bool *out_has);
+int64_t angrpc_status_details_from_meta(const uint8_t *meta, size_t meta_len,
+                                        uint8_t *out, size_t cap,
+                                        size_t *out_len, bool *out_has);
+int64_t angrpc_status_details_message_from_meta(const uint8_t *meta,
+                                                size_t meta_len, uint8_t *out,
+                                                size_t cap, size_t *out_len,
+                                                bool *out_has);
+int64_t angrpc_status_details_code_from_meta(const uint8_t *meta,
+                                             size_t meta_len,
+                                             int64_t *out_code,
+                                             bool *out_has);
+
+/*
+ * Full sans-IO call handle (unary / client-stream / server-stream / bidi).
+ *
+ * role: 0 client, 1 server. rpc_type: 0 unary, 1 server-streaming,
+ * 2 client-streaming, 3 bidi. Event types: 1 request_headers,
+ * 2 response_headers, 3 message, 4 trailers, 5 status, 6 error.
+ * States: 0 init, 1 req_headers, 2 req_closed, 3 resp_headers, 4 done,
+ * 5 failed.
+ *
+ * Host drives clocks and transport: set a deadline in the host ns clock and
+ * call angrpc_call_check_timeout(now); on expiry the call terminates with
+ * DEADLINE_EXCEEDED and angrpc_call_take_rst() returns 1 once so the caller
+ * sends RST_STREAM(CANCEL). angrpc_call_cancel() terminates with CANCELLED
+ * and also requests RST_STREAM. angrpc_call_on_rst() feeds a received
+ * HTTP/2 RST_STREAM code (CANCEL->CANCELLED, REFUSED_STREAM->UNAVAILABLE,
+ * ENHANCE_YOUR_CALM->RESOURCE_EXHAUSTED, else UNAVAILABLE). Optional
+ * "no error" RST codes after completion are ignored.
+ *
+ * angrpc_call_send_message() encodes one outbound message as a gRPC frame
+ * (encoding 0 identity / 1 gzip / 2 deflate) and commits it. Buffer-too-small
+ * and NULL/0 size queries never commit or mutate call state.
+ * angrpc_call_on_data() accepts raw DATA bytes including compressed frames;
+ * errors from framing/metadata follow the grpc_err_* positive codes.
+ */
+typedef int64_t angrpc_call;
+angrpc_call angrpc_call_new(uint32_t role, uint32_t rpc_type);
+void angrpc_call_free(angrpc_call h);
+int64_t angrpc_call_reset(angrpc_call h);
+int64_t angrpc_call_begin_request(angrpc_call h, const uint8_t *meta,
+                                  size_t meta_len);
+int64_t angrpc_call_on_headers(angrpc_call h, const uint8_t *meta,
+                               size_t meta_len);
+int64_t angrpc_call_on_trailers(angrpc_call h, const uint8_t *meta,
+                                size_t meta_len);
+int64_t angrpc_call_on_data(angrpc_call h, const uint8_t *data, size_t len,
+                            bool end_stream);
+int64_t angrpc_call_on_message(angrpc_call h, const uint8_t *msg, size_t len);
+int64_t angrpc_call_on_end_stream(angrpc_call h);
+int64_t angrpc_call_on_rst(angrpc_call h, uint64_t rst_code);
+int64_t angrpc_call_request_close(angrpc_call h);
+int64_t angrpc_call_set_limits(angrpc_call h, uint64_t max_frame,
+                               uint64_t max_msg);
+int64_t angrpc_call_set_deadline(angrpc_call h, uint64_t deadline_ns);
+int64_t angrpc_call_set_timeout(angrpc_call h, uint64_t timeout_ns,
+                                uint64_t now_ns);
+int64_t angrpc_call_deadline_ns(angrpc_call h, uint64_t *out_deadline);
+int64_t angrpc_call_check_timeout(angrpc_call h, uint64_t now_ns);
+int64_t angrpc_call_cancel(angrpc_call h);
+int64_t angrpc_call_take_rst(angrpc_call h);
+int64_t angrpc_call_rst_needed(angrpc_call h);
+int64_t angrpc_call_set_send_encoding(angrpc_call h, uint32_t encoding);
+int64_t angrpc_call_get_send_encoding(angrpc_call h);
+int64_t angrpc_call_send_message(angrpc_call h, const uint8_t *msg,
+                                 size_t msg_len, uint32_t encoding,
+                                 uint8_t *out, size_t cap, size_t *out_len,
+                                 bool *out_compressed);
+int64_t angrpc_call_state(angrpc_call h);
+int64_t angrpc_call_failed(angrpc_call h);
+int64_t angrpc_call_http_status(angrpc_call h);
+int64_t angrpc_call_message_count(angrpc_call h);
+int64_t angrpc_call_status_code(angrpc_call h);
+int64_t angrpc_call_status_message(angrpc_call h, uint8_t *out, size_t cap,
+                                   size_t *out_len, bool *out_has);
+int64_t angrpc_call_status_details(angrpc_call h, uint8_t *out, size_t cap,
+                                   size_t *out_len, bool *out_has);
+int64_t angrpc_call_status_details_message(angrpc_call h, uint8_t *out,
+                                           size_t cap, size_t *out_len,
+                                           bool *out_has);
+int64_t angrpc_call_status_details_code(angrpc_call h, int64_t *out_code,
+                                        bool *out_has);
+int64_t angrpc_call_trailers(angrpc_call h, uint8_t *out, size_t cap,
+                             size_t *out_len);
+int64_t angrpc_call_event_count(angrpc_call h);
+int64_t angrpc_call_event_type(angrpc_call h, uint64_t idx);
+int64_t angrpc_call_event_code(angrpc_call h, uint64_t idx);
+int64_t angrpc_call_event_seq(angrpc_call h, uint64_t idx);
+int64_t angrpc_call_event_compressed(angrpc_call h, uint64_t idx);
+int64_t angrpc_call_event_data(angrpc_call h, uint64_t idx, uint8_t *out,
+                               size_t cap, size_t *out_len);
+int64_t angrpc_call_event_len(angrpc_call h, uint64_t idx);
+int64_t angrpc_call_events_clear(angrpc_call h);
+
+/*
+ * Schema and message handles.
+ *
+ * angrpc_schema_load() loads a FileDescriptorSet (protoc --descriptor_set_out)
+ * and returns 0 with a handle > 0, or ANGRPC_ERR_SCHEMA for malformed input.
+ * Message handles preserve unknown fields on decode and re-encode them
+ * verbatim; schema fields cover nested messages, groups, packed repeated,
+ * maps (as repeated map-entry messages), oneofs (set clears siblings) and
+ * proto2 required checks (angrpc_message_validate_required()).
+ * angrpc_message_field_child() returns a BORROWED child handle valid until
+ * the parent is modified or freed; do not free it. angrpc_message_set_msg()
+ * and angrpc_message_add_msg() transfer ownership of a newly created child
+ * to the parent on success.
+ */
+typedef int64_t angrpc_schema;
+typedef int64_t angrpc_message;
+int64_t angrpc_schema_load(const uint8_t *fds, size_t len,
+                           angrpc_schema *out_schema);
+void angrpc_schema_free(angrpc_schema s);
+int64_t angrpc_schema_msg_count(angrpc_schema s, uint64_t *out_count);
+int64_t angrpc_schema_find_msg(angrpc_schema s, const uint8_t *name,
+                               size_t name_len, uint64_t *out_msg_id);
+int64_t angrpc_schema_field_info(angrpc_schema s, uint64_t msg_id,
+                                 uint32_t number, uint64_t *out_index,
+                                 uint32_t *out_type, uint32_t *out_label,
+                                 bool *out_packed, int64_t *out_msg_id,
+                                 bool *out_in_oneof);
+angrpc_message angrpc_message_new(angrpc_schema s, uint64_t msg_id);
+void angrpc_message_free(angrpc_message h);
+int64_t angrpc_message_clear(angrpc_message h);
+int64_t angrpc_message_validate_required(angrpc_message h);
+int64_t angrpc_message_decode(angrpc_message h, const uint8_t *data,
+                              size_t len);
+int64_t angrpc_message_encode(angrpc_message h, uint8_t *out, size_t cap,
+                              size_t *out_len);
+int64_t angrpc_message_set_u64(angrpc_message h, uint32_t field,
+                               uint64_t value);
+int64_t angrpc_message_set_i64(angrpc_message h, uint32_t field,
+                               int64_t value);
+int64_t angrpc_message_set_bool(angrpc_message h, uint32_t field, bool value);
+int64_t angrpc_message_set_f64(angrpc_message h, uint32_t field, double value);
+int64_t angrpc_message_set_f32(angrpc_message h, uint32_t field, float value);
+int64_t angrpc_message_set_bytes(angrpc_message h, uint32_t field,
+                                 const uint8_t *value, size_t value_len);
+int64_t angrpc_message_set_string(angrpc_message h, uint32_t field,
+                                  const uint8_t *value, size_t value_len);
+int64_t angrpc_message_set_msg(angrpc_message h, uint32_t field,
+                               angrpc_message child);
+int64_t angrpc_message_add_u64(angrpc_message h, uint32_t field,
+                               uint64_t value);
+int64_t angrpc_message_add_i64(angrpc_message h, uint32_t field,
+                               int64_t value);
+int64_t angrpc_message_add_bool(angrpc_message h, uint32_t field, bool value);
+int64_t angrpc_message_add_f64(angrpc_message h, uint32_t field, double value);
+int64_t angrpc_message_add_f32(angrpc_message h, uint32_t field, float value);
+int64_t angrpc_message_add_bytes(angrpc_message h, uint32_t field,
+                                 const uint8_t *value, size_t value_len);
+int64_t angrpc_message_add_string(angrpc_message h, uint32_t field,
+                                  const uint8_t *value, size_t value_len);
+int64_t angrpc_message_add_msg(angrpc_message h, uint32_t field,
+                               angrpc_message child);
+int64_t angrpc_message_field_count(angrpc_message h);
+int64_t angrpc_message_field_info(angrpc_message h, uint64_t idx,
+                                  uint32_t *out_number, uint32_t *out_wire,
+                                  bool *out_unknown, uint32_t *out_type,
+                                  bool *out_is_submsg);
+int64_t angrpc_message_field_find(angrpc_message h, uint32_t number,
+                                  uint64_t occurrence, int64_t *out_index);
+int64_t angrpc_message_field_u64(angrpc_message h, uint64_t idx,
+                                 uint64_t *out_value);
+int64_t angrpc_message_field_i64(angrpc_message h, uint64_t idx,
+                                 int64_t *out_value);
+int64_t angrpc_message_field_f64(angrpc_message h, uint64_t idx,
+                                 double *out_value);
+int64_t angrpc_message_field_f32(angrpc_message h, uint64_t idx,
+                                 float *out_value);
+int64_t angrpc_message_field_bytes(angrpc_message h, uint64_t idx,
+                                   uint8_t *out, size_t cap,
+                                   size_t *out_len);
+int64_t angrpc_message_field_string(angrpc_message h, uint64_t idx,
+                                    uint8_t *out, size_t cap,
+                                    size_t *out_len);
+angrpc_message angrpc_message_field_child(angrpc_message h, uint64_t idx);
 
 #ifdef __cplusplus
 }

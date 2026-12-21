@@ -16,9 +16,10 @@ export ANLANG_CLANG
 BUILD := build
 JOBS ?= 2
 LIBSRC := src/capi.anl src/model.anl src/wire.anl src/grpc_meta.anl \
-          src/grpc_status.anl src/grpc_headers.anl
+          src/grpc_status.anl src/grpc_headers.anl src/grpc_frame.anl \
+          src/grpc_call.anl src/pb.anl src/schema.anl src/float_bits.anl
 
-.PHONY: all prepare build build-baseline schemas pb-oracle build-bench check fmt test pb-test grpc-test logic-test bench lib capi-smoke capi-test bench-capi clean
+.PHONY: all prepare build build-baseline schemas pb-oracle build-bench check fmt test pb-test grpc-test logic-test bench lib capi-smoke capi-test capi-full-test bench-capi clean
 
 all: build
 
@@ -102,6 +103,12 @@ capi-test: lib capi-smoke
 	else \
 		echo "capi-test: C compiler '$(CC)' not found; skipped C smoke"; \
 	fi
+
+capi-full-test: lib schemas
+	ulimit -S -v 2000000 2>/dev/null || true; timeout 120 $(PYTHON) tests/capi_full_smoke.py
+	$(CC) -std=c11 -O2 -Wall -Wextra -Werror -Iinclude tests/capi_full_c_smoke.c \
+		-L$(BUILD) -langrpc -Wl,-rpath,'$$ORIGIN' -o $(BUILD)/capi_full_c_smoke && \
+		(ulimit -S -v 2000000 2>/dev/null || true; timeout 60 ./$(BUILD)/capi_full_c_smoke)
 
 bench: build build-bench
 	./tests/bench/run_bench.sh

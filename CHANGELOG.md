@@ -9,6 +9,19 @@ Entries are generated from conventional commit subjects.
 
 ### Added
 
+- Full call semantics and C ABI extension: `grpc_call` now supports outbound
+  framing (`grpc_call_send_message` with gzip/deflate), host-driven
+  deadline/timeout expiry with `DEADLINE_EXCEEDED`, local cancellation,
+  RST_STREAM handling/mapping, synthesized terminal status/trailers metadata,
+  and bidi interleaving (server response headers before request half-close and
+  client sends after response headers). `include/angrpc.h` grows from 31 to
+  134 exported `angrpc_*` symbols: all-wire-type field helpers and raw field
+  pass-through, compression/decompression with message-size bounds, compressed
+  frame encode/decode, metadata/status/details parsing, the full sans-IO call
+  handle, and schema-backed message handles with nested/packed/map/oneof/
+  proto3-optional/unknown-preservation/proto2-required support. New
+  `make capi-full-test` suites `tests/capi_full_smoke.py` (215 checks) and
+  `tests/capi_full_c_smoke.c` (90 checks), documented in `docs/C_API.md`.
 - C ABI shared library: `src/capi.anl` exports 31 `angrpc_*` functions in
   `build/libangrpc.so` with the public C11/C++ header `include/angrpc.h`
   (`make lib`). It covers uncompressed 5-byte gRPC frame encode/peek/decode/

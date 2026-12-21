@@ -7,16 +7,20 @@ depends only on libc/runtime (`ldd build/libangrpc.so` shows `libc.so.6` and
 `ld-linux-x86-64.so.2`).
 
 ```sh
-make lib          # anlangc build --shared --cpu native src/capi.anl -o build/libangrpc.so
-make capi-test    # ctypes smoke (413 checks) + C11 smoke (96 checks)
-make bench-capi   # optional local microbenchmark vs a minimal C reference
+make lib            # anlangc build --shared --cpu native src/capi.anl -o build/libangrpc.so
+make capi-test      # legacy ctypes smoke (413 checks) + C11 smoke (96 checks)
+make capi-full-test # full ABI ctypes suite (215 checks) + full C11 suite (90 checks)
+make bench-capi     # optional local microbenchmark vs a minimal C reference
 ```
 
 Link with `-Lbuild -langrpc -Wl,-rpath,'$ORIGIN'` or load with `dlopen`/`dlsym`.
-The C ABI covers the unary gRPC request/response path needed by a wire-level
-handler: uncompressed 5-byte length-prefixed framing, protobuf varint and
-length-delimited field get/put, status/message/timeout helpers, metadata
-validation and a metadata builder, and flattened header validation.
+The original 31-symbol C ABI (preserved unchanged) covers the unary
+gRPC request/response path needed by a wire-level handler. The full extension
+(103 additional symbols, 134 exported total) adds all-wire-type protobuf field
+helpers, compression and compressed frames, status/details parsing, a complete
+sans-IO call handle for unary/client-stream/server-stream/bidi RPCs with
+deadline/cancel/RST_STREAM semantics, and a schema-backed message API with
+nested/packed/map/oneof/unknown preservation.
 
 ## Design and ABI rules
 
@@ -194,6 +198,126 @@ value_len, value bytes` records (same as the core API and `tests/grpc_test.py`).
 The header also compiles cleanly as C++17 (`extern "C"`). `docs/COMPLIANCE.md`
 and the READMEs record the same check counts.
 
+## Full C ABI extension
+
+`include/angrpc.h` documents the full surface and exact ownership rules. New
+symbols complement the legacy 31 functions without changing their semantics.
+
+### All-wire protobuf field helpers
+
+`angrpc_field_get_fixed32/fixed64/float/double/sint32/sint64/bool` and
+matching `angrpc_field_put_*` cover wire types 0, 1 and 5 (in addition to the
+legacy int32/int64/uint64/string/bytes functions). Last occurrence wins;
+a field number with a different wire type is treated as absent using protobuf
+unknown-field skip rules. `angrpc_field_get_raw()` returns the exact encoded
+bytes (tag plus value) of the last occurrence of a field across wire types
+0/1/2/5, so unknown fields can be stored and re-emitted byte-for-byte.
+Varint/fixed encoders use the same two-stage buffer contract.
+
+### Compression and compressed frames
+
+- `angrpc_compress(enc, ...)` / `angrpc_decompress(enc, max_out, ...)` support
+  identity (0), gzip (1) and deflate/zlib (2). Decompression is bounded by
+  `max_out`; outputs exceeding the bound return `ANGRPC_ERR_TOO_LARGE`,
+  corrupt streams return `ANGRPC_ERR_INVALID`.
+- `angrpc_frame_encode_compressed(msg, len, enc, max_msg, ...)` enforces
+  `max_msg` on the uncompressed message and sets compressed flag 1 for
+  gzip/deflate.
+- `angrpc_frame_decode_ext(data, len, enc, max_msg, out, cap, out_len,
+  consumed, out_flag)` decodes one frame, copies flag-0 payloads directly (with
+  `max_msg` bound) and decompresses flag-1 payloads with `max_msg` bound;
+  flag 1 with identity encoding is `ANGRPC_ERR_INVALID`, flag > 1 is
+  `ANGRPC_ERR_FLAG`, truncated input is `ANGRPC_ERR_TRUNCATED`.
+
+### Status, metadata and details
+
+`angrpc_meta_count()` / `angrpc_meta_get()` inspect flattened metadata.
+`angrpc_status_parse_meta()` extracts `grpc-status`, status parse error and
+presence. `angrpc_status_message_from_meta()` unescapes `grpc-message`;
+`angrpc_status_details_from_meta()` returns the base64-decoded
+`google.rpc.Status` bytes; `angrpc_status_details_message_from_meta()` and
+`angrpc_status_details_code_from_meta()` expose its fields.
+
+### Sans-IO call handle
+
+`angrpc_call_new(role, rpc_type)` (role 0 client / 1 server; rpc_type 0
+unary, 1 server-streaming, 2 client-streaming, 3 bidi) returns an opaque
+`angrpc_call` handle.
+
+- **State and input:** `angrpc_call_begin_request` validates client request
+  metadata (positive `grpc_err_*` on failure); `angrpc_call_on_headers` feeds
+  response headers (client), request headers or response headers (server);
+  `angrpc_call_on_data` feeds raw DATA bytes including compressed frames and
+  optional remote END_STREAM; `angrpc_call_on_message` feeds one unframed
+  message; `angrpc_call_on_end_stream`, `angrpc_call_on_trailers` and
+  `angrpc_call_request_close` drive half-close and completion.
+- **Bidi interleaving:** server response headers are accepted after request
+  headers for server-streaming/bidi RPCs, client streaming sends remain legal
+  after response headers arrive, and request and response halves track
+  independent closure.
+- **Outbound messages:** `angrpc_call_send_message` validates state/limits,
+  encodes and commits a gRPC frame (identity/gzip/deflate), and reports the
+  compressed flag. Buffer-too-small and NULL/0 size queries return
+  `ANGRPC_ERR_BUFFER_TOO_SMALL` with the required length without mutating call
+  state or send counters.
+- **Deadline/cancel/RST:** the host drives its own clock.
+  `angrpc_call_set_deadline` / `angrpc_call_set_timeout(..., now_ns)` store an
+  absolute deadline; `angrpc_call_check_timeout(now_ns)` returns 1 and
+  terminates the call with `DEADLINE_EXCEEDED` once expired.
+  `angrpc_call_cancel()` terminates with `CANCELLED`. Both set a one-shot
+  `angrpc_call_take_rst()` flag so the transport emits RST_STREAM(CANCEL).
+  `angrpc_call_on_rst(code)` maps received RST_STREAM codes: CANCEL (8) ->
+  CANCELLED, REFUSED_STREAM (7) -> UNAVAILABLE, ENHANCE_YOUR_CALM (11) ->
+  RESOURCE_EXHAUSTED, other codes -> UNAVAILABLE; terminal RST after a
+  completed call is ignored.
+- **Events/status/trailers:** `angrpc_call_event_count/type/code/seq/
+  compressed/data/len` expose the call event log (types 1 request_headers,
+  2 response_headers, 3 message, 4 trailers, 5 status, 6 error);
+  `angrpc_call_events_clear` releases event payloads. `angrpc_call_status_code/
+  message/details/details_message/details_code` and `angrpc_call_trailers`
+  expose the final status and metadata, including trailers-only responses,
+  error statuses and `grpc-status-details-bin`. Terminations synthesized by
+  deadline/cancel/RST also carry a parseable `grpc-status`/`grpc-message`.
+
+### Schema-backed messages
+
+- `angrpc_schema_load(fds, len, &schema)` loads a `FileDescriptorSet`
+  (`ANGRPC_ERR_SCHEMA` on malformed input); `angrpc_schema_find_msg`,
+  `angrpc_schema_msg_count` and `angrpc_schema_field_info` (type, label,
+  packed, oneof, nested message id) inspect it.
+- `angrpc_message_new(schema, msg_id)` creates a message handle;
+  `angrpc_message_decode` / `angrpc_message_encode` use the same protobuf
+  engine as the AnLang layer (proto3 + proto2, all wire types, nested
+  messages/groups, packed repeated, maps, oneofs, proto3 optional presence,
+  required-field validation and unknown-field preservation).
+- Field mutators: `set_u64/i64/bool/f64/f32/bytes/string/msg` and matching
+  `add_*` for repeated fields; string setters validate UTF-8 first
+  (`ANGRPC_ERR_UTF8`) and bytes are copied. `set_msg`/`add_msg` transfer
+  ownership of a newly created child handle on success; on failure the caller
+  still owns the child.
+- Reflection: `angrpc_message_field_count`, `angrpc_message_field_info`
+  (number, wire type, unknown flag, schema type, submessage flag),
+  `angrpc_message_field_find`, and value accessors `field_u64/i64/f64/f32/
+  bytes/string`. `angrpc_message_field_child()` returns a BORROWED child
+  handle valid until the parent is modified or freed; it must not be freed.
+- `angrpc_message_validate_required()` enforces proto2 required fields before
+  encoding; decode also rejects missing required fields.
+
+### Full C ABI tests
+
+`make capi-full-test` runs:
+- `tests/capi_full_smoke.py` (**215 checks, 0 failures**): every new function,
+  Python-protobuf differential encoding/decoding (Scalars all-wire types,
+  Complex nested/packed/unpacked/map/oneof/proto3-optional/enums/bytes/unknown
+  tail preservation, proto2 required/packed/group/defaults), gzip/deflate
+  round-trips and bomb bounds, metadata/status/details vectors, all four call
+  types including compressed response, trailers-only, deadline/cancel/RST
+  mappings, limits/events, and a 150-case mutate/random fuzz loop.
+- `tests/capi_full_c_smoke.c` (C11, `-Wall -Wextra -Werror`, **90 checks,
+  0 failures**): all-wire fields, compression/frames, status/metadata, unary
+  and client-stream call handles, deadline/cancel/RST, schema/message
+  nested/packed/unknown/proto2-required tests from pure C.
+
 ## Microbenchmark (local C ABI vs minimal C reference)
 
 `make bench-capi` runs `build/bench_capi` (clang 18, `-O3 -march=native`,
@@ -224,16 +348,23 @@ alternating rounds) is unchanged.
 
 - Linux ELF x86-64 only (the pinned AnLang compiler only exports C ABI shared
   libraries for that target; Windows/macOS export is not implemented).
-- No compressed frame decoding/decompression, incremental frame parser, call
-  state machine, schema/reflection/dump helpers, or nested message field
-  parsing in the C ABI. Only wire types 0/2 field get/put and skipping of
-  wire types 1/2/5 are exposed.
-- `angrpc_status_resolve` returns only the final status code; `grpc-message`
-  decoding, `grpc-status-details-bin` parsing, and raw status diagnostics are
-  not exposed.
+- The C ABI call handle is sans-IO: sockets, TLS, HTTP/2 framing, HPACK,
+  flow control, event loops and retry/interceptor/load-balancing layers are
+  outside this library (the repository's HTTP/2 adapter is a separate C++
+  test/sample transport described in `docs/TRANSPORT.md`).
+- Snappy compression is not implemented; supported encodings are identity,
+  gzip and deflate/zlib.
+- `grpc_health`/reflection/generated service stubs and retries/hedging are
+  upper-layer concerns not implemented as generated code.
 - `angrpc_field_get_string` validates strict UTF-8 for every string field
-  because the C ABI has no schema/proto2 syntax context; wire-level proto2
-  leniency is not selectable here.
+  because the standalone field API has no schema/proto2 syntax context; the
+  schema-backed `angrpc_message_*` API uses the schema's proto2/proto3 rules.
+- `angrpc_meta_get()` returns the first value for a repeated metadata key;
+  iteration of all repeated entries is available at the AnLang layer.
+- Decompression-bomb detection retries with a bounded larger output cap to
+  distinguish overflow from corrupt input; outputs above that retry ceiling are
+  safely rejected but may report `ANGRPC_ERR_INVALID` instead of
+  `ANGRPC_ERR_TOO_LARGE`.
 - Escaping/timeout/status/header/metadata validation functions copy inputs into
   AnLang runtime `bytes`/`string` values internally, so they allocate; only
   the frame/field/varint/UTF-8 paths are allocation-free aside from optional

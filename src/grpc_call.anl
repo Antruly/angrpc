@@ -3,19 +3,24 @@
 
   (import "model.anl"
     (only grpc_err_ok grpc_err_state grpc_err_arg grpc_err_meta_value
-          grpc_err_content_type grpc_err_flag
+          grpc_err_content_type grpc_err_flag grpc_err_encoding
+          grpc_code_ok grpc_code_cancelled grpc_code_deadline_exceeded
+          grpc_code_unavailable grpc_code_resource_exhausted
           grpc_default_max_frame grpc_default_max_message
           lo32 hi32 join64))
   (import "grpc_headers.anl"
     (only grpc_req_info grpc_resp_info
           grpc_request_headers_validate grpc_response_headers_validate))
   (import "grpc_status.anl"
-    (only grpc_status_result grpc_status_parse grpc_status_resolve))
+    (only grpc_status_result grpc_status_parse grpc_status_resolve
+          grpc_message_escape))
+  (import "grpc_meta.anl"
+    (only grpc_meta_new grpc_meta_add grpc_meta_to_string grpc_meta_free))
   (import "grpc_frame.anl"
     (only grpc_frames_new_ex grpc_frames_reset grpc_frames_free
           grpc_frames_set_encoding grpc_message_frames grpc_frames_end
           grpc_event_count grpc_event_type grpc_event_code grpc_event_msg
-          grpc_event_compressed))
+          grpc_event_compressed grpc_frame_encode_compressed))
 
   ;; RPC types
   (fn grpc_rpc_unary (params) (ret u32) (effects) (return (const u32 0)))
@@ -39,6 +44,11 @@
   (fn grpc_ev_status (params) (ret u32) (effects) (return (const u32 5)))
   (fn grpc_ev_error (params) (ret u32) (effects) (return (const u32 6)))
 
+  (type struct grpc_send_result
+    (field code i64)
+    (field data string)
+    (field compressed bool))
+
   ;; ------------------------------------------------------------------
   ;; Call handle layout (std.vec of u32)
   ;;   0 role (0 client, 1 server)    1 rpc_type   2 state
@@ -51,14 +61,20 @@
   ;;  17 final meta len               18 request_msg_count
   ;;  19 response_msg_count           20 failed err
   ;;  21 event_count                  22 trailers_only
-  ;;  23 request_closed               24..31 reserved
+  ;;  23 request_closed
+  ;;  24 rst_pending control state (0 none, 1 host should send RST_STREAM)
+  ;;  25 cancel_code (0 none, 1 client cancel, 4 deadline)
+  ;;  26..27 deadline_ns (u64, host clock domain)
+  ;;  28 deadline_set                  29 sent_msg_count
+  ;;  30 send_encoding (0 identity/1 gzip/2 deflate)
+  ;;  31 reserved                      32..47 reserved
   ;;
-  ;; Event record (8 u32), starting at 32:
+  ;; Event record (8 u32), starting at 48:
   ;;  0 type  1 code  2 seq  3..4 data pin (i64)  5 data len
   ;;  6 aux (compressed flag)  7 reserved
   ;; ------------------------------------------------------------------
 
-  (fn gc_sh (params) (ret u64) (effects) (return (const u64 32)))
+  (fn gc_sh (params) (ret u64) (effects) (return (const u64 48)))
   (fn gc_get (params (h i64) (i u64)) (ret u32) (effects alloc)
     (return (vec.get_u32 h i (const u32 0))))
   (fn gc_set (params (h i64) (i u64) (x u32)) (ret unit) (effects alloc)
@@ -79,7 +95,7 @@
   (fn grpc_call_event_count (params (h i64)) (ret u64) (effects alloc)
     (return (cast wrap u64 (call gc_get h (const u64 21)))))
   (fn gc_ev_base (params (idx u64)) (ret u64) (effects)
-    (return (add (const u64 32) (mul idx (const u64 8)))))
+    (return (add (const u64 48) (mul idx (const u64 8)))))
   (fn gc_ev_get (params (h i64) (idx u64) (slot u64)) (ret u32) (effects alloc)
     (return (call gc_get h (add (call gc_ev_base idx) slot))))
 
@@ -161,9 +177,9 @@
     (let maxf (call grpc_default_max_frame))
     (let maxm (call grpc_default_max_message))
     (let parser (call grpc_frames_new_ex maxf (const u32 0) maxm (const bool true)))
-    (let h (vec.new_u32 (const u64 96)))
+    (let h (vec.new_u32 (const u64 128)))
     (let i (const u64 0))
-    (while (lt i (const u64 32)) (do (call gc_push h (const u32 0)) (set i (add i (const u64 1)))))
+    (while (lt i (const u64 48)) (do (call gc_push h (const u32 0)) (set i (add i (const u64 1)))))
     (call gc_set h (const u64 0) role)
     (call gc_set h (const u64 1) rpc_type)
     (call gc_set_h h (const u64 6) parser)
@@ -217,6 +233,10 @@
     (call gc_set h (const u64 20) (const u32 0))
     (call gc_set h (const u64 22) (const u32 0))
     (call gc_set h (const u64 23) (const u32 0))
+    (let zi (const u64 24))
+    (while (lt zi (call gc_sh)) (do
+      (call gc_set h zi (const u32 0))
+      (set zi (add zi (const u64 1)))))
     (return (const unit)))
 
   (fn grpc_call_free
@@ -304,7 +324,8 @@
     (let meta (if (and (ne pin (const i64 0)) (gt ml (const u64 0)))
                  (str.slice (str.pinned pin) (const u64 0) ml)
                  ""))
-    (return (call grpc_status_resolve http_st saw meta)))
+    (let http_eff (if (and (eq http_st (const u64 0)) (or saw (gt (str.len meta) (const u64 0)))) (const u64 200) http_st))
+    (return (call grpc_status_resolve http_eff saw meta)))
 
   (fn grpc_call_set_request
     (doc "Client helper: validate request headers before receiving the response.")
@@ -341,6 +362,11 @@
         (return (call grpc_err_ok)))
       (do))
     (if (eq st (const u32 2)) (do (return (call grpc_err_ok))) (do))
+    (if (eq st (call grpc_call_resp_headers))
+      (do
+        (call gc_set h (const u64 23) (const u32 1))
+        (return (call grpc_err_ok)))
+      (do))
     (return (call gc_fail h (call grpc_err_state))))
 
   (fn grpc_call_request_end
@@ -405,7 +431,11 @@
             (call gc_set h (const u64 2) (call grpc_call_req_headers))
             (return (call grpc_err_ok)))
           (do))
-        (if (eq st (const u32 2))
+        (let rtype_h (call gc_get h (const u64 1)))
+        (if (or (eq st (const u32 2))
+                (and (eq st (call grpc_call_req_headers))
+                     (or (eq rtype_h (call grpc_rpc_server_streaming))
+                         (eq rtype_h (call grpc_rpc_bidi)))))
           (do
             ;; Optional validation of the response headers the server produced.
             (let rp (call grpc_response_headers_validate meta))
@@ -482,7 +512,10 @@
     (let role (call gc_get h (const u64 0)))
     (let st (call grpc_call_state h))
     (let rtype (call gc_get h (const u64 1)))
-    (let is_req (and (eq role (const u32 1)) (eq st (call grpc_call_req_headers))))
+    (let is_req (and (eq role (const u32 1))
+                     (and (eq (call gc_get h (const u64 23)) (const u32 0))
+                          (or (eq st (call grpc_call_req_headers))
+                              (eq st (call grpc_call_resp_headers))))))
     (let is_resp (or (and (eq role (const u32 0)) (eq st (call grpc_call_resp_headers)))
                      (and (eq role (const u32 1)) (eq st (call grpc_call_resp_headers)))))
     (if is_req
@@ -585,6 +618,11 @@
           (do))
         (if (eq st (call grpc_call_resp_headers))
           (do
+            (if (eq (call gc_get h (const u64 23)) (const u32 0))
+              (do
+                (call gc_set h (const u64 23) (const u32 1))
+                (return (call grpc_err_ok)))
+              (do))
             (let rr (call grpc_status_resolve (call grpc_call_http_status h) (const bool false) ""))
             (call gc_store_status h rr (const bool false) "")
             (return (call grpc_err_ok)))
@@ -596,4 +634,359 @@
         (let rr2 (call grpc_status_resolve hst2 (const bool false) ""))
         (call gc_store_status h rr2 (const bool false) "")
         (return (call grpc_err_ok)))))
+  ;; ------------------------------------------------------------------
+  ;; Deadline, cancellation, RST_STREAM and outbound send helpers
+  ;; ------------------------------------------------------------------
+
+  (fn gc_dec_small
+    (params (n i64))
+    (ret string)
+    (effects alloc)
+    (let hb (bytes.new (const u64 4)))
+    (let v n)
+    (if (lt v (const i64 0))
+      (do
+        (let s (bytes.append_u8 hb (const u32 45)))
+        (drop s)
+        (set v (sub (const i64 0) v)))
+      (do))
+    (let q (if (ge v (const i64 10)) (const i64 1) (const i64 0)))
+    (if (gt v (const i64 99))
+      (do (set q (const i64 9)))
+      (do))
+    (let r (if (gt v (const i64 99))
+             (sub v (const i64 90))
+             (sub v (mul q (const i64 10)))))
+    (if (gt q (const i64 0))
+      (do
+        (let a (bytes.append_u8 hb (cast wrap u32 (add (const i64 48) q))))
+        (drop a))
+      (do))
+    (let b (bytes.append_u8 hb (cast wrap u32 (add (const i64 48) r))))
+    (drop b)
+    (let out (bytes.take_string hb))
+    (bytes.free hb)
+    (return out))
+
+  (fn gc_store_final_meta
+    (params (h i64) (meta string) (saw_trailers bool))
+    (ret unit)
+    (effects alloc)
+    (call gc_unpin_final_meta h)
+    (call gc_set h (const u64 13) (if saw_trailers (const u32 1) (const u32 0)))
+    (call gc_set h (const u64 14) (if saw_trailers (const u32 1) (const u32 0)))
+    (if (gt (str.len meta) (const u64 0))
+      (do
+        (let pin (str.pin meta))
+        (call gc_set_h h (const u64 15) pin)
+        (call gc_set h (const u64 17) (cast wrap u32 (str.len meta))))
+      (do))
+    (return (const unit)))
+
+  (fn gc_fail_status
+    (params (h i64) (code i64) (msg string) (saw_trailers bool))
+    (ret i64)
+    (effects alloc)
+    (if (ne (call gc_get h (const u64 20)) (const u32 0))
+      (do (return (cast wrap i64 (call gc_get h (const u64 20)))))
+      (do))
+    (call gc_set h (const u64 20) (cast wrap u32 code))
+    (call gc_set h (const u64 2) (call grpc_call_failed_state))
+    (let mh (call grpc_meta_new))
+    (let a1 (call grpc_meta_add mh "grpc-status" (call gc_dec_small code)))
+    (drop a1)
+    (if (gt (str.len msg) (const u64 0))
+      (do
+        (let a2 (call grpc_meta_add mh "grpc-message" (call grpc_message_escape msg)))
+        (drop a2))
+      (do))
+    (let meta (call grpc_meta_to_string mh))
+    (call grpc_meta_free mh)
+    (call gc_store_final_meta h meta saw_trailers)
+    (call gc_push_event h (call grpc_ev_status) code (const u32 0) meta (const u32 0))
+    (call gc_push_event h (call grpc_ev_error) code (const u32 0) msg (const u32 0))
+    (return code))
+
+  (fn grpc_call_set_deadline
+    (doc "Set an absolute deadline in the host clock domain (ns).")
+    (params (h i64) (deadline_ns u64))
+    (ret i64)
+    (effects alloc)
+    (if (le h (const i64 0)) (do (return (call grpc_err_arg))) (do))
+    (call gc_set_h h (const u64 26) (cast wrap i64 deadline_ns))
+    (call gc_set h (const u64 28) (const u32 1))
+    (return (call grpc_err_ok)))
+
+  (fn grpc_call_set_timeout
+    (doc "Set a relative timeout: absolute deadline = now_ns + timeout_ns (saturated).")
+    (params (h i64) (timeout_ns u64) (now_ns u64))
+    (ret i64)
+    (effects alloc)
+    (let umax (const u64 18446744073709551615))
+    (let dl (if (gt timeout_ns (sub umax now_ns)) umax (add now_ns timeout_ns)))
+    (return (call grpc_call_set_deadline h dl)))
+
+  (fn grpc_call_deadline_ns
+    (params (h i64))
+    (ret u64)
+    (effects alloc)
+    (if (or (le h (const i64 0)) (eq (call gc_get h (const u64 28)) (const u32 0)))
+      (do (return (const u64 0)))
+      (do))
+    (return (cast wrap u64 (call gc_get_h h (const u64 26)))))
+
+  (fn grpc_call_check_timeout
+    (doc "Host clock tick: terminate with DEADLINE_EXCEEDED when now >= deadline. Returns 1 when expired, 0 otherwise, negative on invalid handle.")
+    (params (h i64) (now_ns u64))
+    (ret i64)
+    (effects alloc)
+    (if (le h (const i64 0)) (do (return (call grpc_err_arg))) (do))
+    (if (eq (call gc_get h (const u64 28)) (const u32 0))
+      (do (return (const i64 0)))
+      (do))
+    (let dl (call grpc_call_deadline_ns h))
+    (if (lt now_ns dl) (do (return (const i64 0))) (do))
+    (let st (call grpc_call_state h))
+    (if (and (ne st (call grpc_call_done))
+             (eq (call gc_get h (const u64 20)) (const u32 0)))
+      (do
+        (call gc_set h (const u64 24) (const u32 1))
+        (call gc_set h (const u64 25) (const u32 4))
+        (let fc (call gc_fail_status h (call grpc_code_deadline_exceeded)
+                    "deadline exceeded" (const bool false)))
+        (drop fc))
+      (do))
+    (return (const i64 1)))
+
+  (fn grpc_call_cancel
+    (doc "Cancel the call locally: status CANCELLED and request host RST_STREAM(CANCEL).")
+    (params (h i64))
+    (ret i64)
+    (effects alloc)
+    (if (le h (const i64 0)) (do (return (call grpc_err_arg))) (do))
+    (let st (call grpc_call_state h))
+    (if (or (eq st (call grpc_call_done))
+            (ne (call gc_get h (const u64 20)) (const u32 0)))
+      (do (return (call grpc_err_ok)))
+      (do))
+    (call gc_set h (const u64 24) (const u32 1))
+    (call gc_set h (const u64 25) (const u32 1))
+    (let fc (call gc_fail_status h (call grpc_code_cancelled)
+                "cancelled" (const bool false)))
+    (drop fc)
+    (return (call grpc_err_ok)))
+
+  (fn grpc_call_rst_needed
+    (params (h i64))
+    (ret bool)
+    (effects alloc)
+    (if (le h (const i64 0)) (do (return (const bool false))) (do))
+    (return (ne (call gc_get h (const u64 24)) (const u32 0))))
+
+  (fn grpc_call_take_rst
+    (doc "Return true once when the host must emit RST_STREAM for this call.")
+    (params (h i64))
+    (ret bool)
+    (effects alloc)
+    (if (not (call grpc_call_rst_needed h)) (do (return (const bool false))) (do))
+    (call gc_set h (const u64 24) (const u32 0))
+    (return (const bool true)))
+
+  (fn grpc_call_on_rst
+    (doc "Feed a received HTTP/2 RST_STREAM error code; terminates the call with the mapped gRPC status.")
+    (params (h i64) (rst_code u64))
+    (ret i64)
+    (effects alloc)
+    (if (le h (const i64 0)) (do (return (call grpc_err_arg))) (do))
+    (let failed (call gc_get h (const u64 20)))
+    (if (ne failed (const u32 0)) (do (return (cast wrap i64 failed))) (do))
+    (if (eq (call grpc_call_state h) (call grpc_call_done))
+      (do (return (call grpc_err_ok)))
+      (do))
+    (let code (call grpc_code_unavailable))
+    (let msg "stream reset")
+    (if (eq rst_code (const u64 8))
+      (do (set code (call grpc_code_cancelled)) (set msg "stream reset: CANCEL")) (do))
+    (if (eq rst_code (const u64 7))
+      (do (set code (call grpc_code_unavailable)) (set msg "stream reset: REFUSED_STREAM")) (do))
+    (if (eq rst_code (const u64 11))
+      (do (set code (call grpc_code_resource_exhausted)) (set msg "stream reset: ENHANCE_YOUR_CALM")) (do))
+    (return (call gc_fail_status h code msg (const bool false))))
+
+  (fn grpc_call_set_send_encoding
+    (params (h i64) (enc u32))
+    (ret i64)
+    (effects alloc)
+    (if (le h (const i64 0)) (do (return (call grpc_err_arg))) (do))
+    (if (gt enc (const u32 2)) (do (return (call grpc_err_encoding))) (do))
+    (call gc_set h (const u64 30) enc)
+    (return (call grpc_err_ok)))
+
+  (fn grpc_call_send_encoding
+    (params (h i64))
+    (ret u32)
+    (effects alloc)
+    (if (le h (const i64 0)) (do (return (const u32 0))) (do))
+    (return (call gc_get h (const u64 30))))
+
+  (fn grpc_call_send_message
+    (doc "Encode one outbound message as a gRPC frame using encoding 0/1/2 (compressed flag set for gzip/deflate).")
+    (params (h i64) (msg string) (enc u32))
+    (ret grpc_send_result)
+    (effects alloc)
+    (if (le h (const i64 0))
+      (do (return (make grpc_send_result (field code (call grpc_err_arg))
+                       (field data "") (field compressed (const bool false)))))
+      (do))
+    (let failed (call gc_get h (const u64 20)))
+    (if (ne failed (const u32 0))
+      (do (return (make grpc_send_result
+                     (field code (cast wrap i64 failed))
+                     (field data "") (field compressed (const bool false)))))
+      (do))
+    (if (gt enc (const u32 2))
+      (do (return (make grpc_send_result (field code (call grpc_err_encoding))
+                       (field data "") (field compressed (const bool false)))))
+      (do))
+    (let role (call gc_get h (const u64 0)))
+    (let st (call grpc_call_state h))
+    (let rtype (call gc_get h (const u64 1)))
+    (let cnt (call gc_get h (const u64 29)))
+    (if (eq role (const u32 0))
+      (do
+        ;; Client sends request messages before half-close; bidi may send after
+        ;; response headers arrive, and client-streaming allows many sends.
+        (let rqopen2 (eq (call gc_get h (const u64 23)) (const u32 0)))
+        (let stok2 (if (or (eq rtype (const u32 0)) (eq rtype (const u32 1)))
+                    (eq st (call grpc_call_req_headers))
+                    (or (eq st (call grpc_call_req_headers))
+                        (and (eq st (call grpc_call_resp_headers)) rqopen2))))
+        (if (not stok2)
+          (do (return (make grpc_send_result (field code (call grpc_err_state))
+                           (field data "") (field compressed (const bool false)))))
+          (do))
+        (if (not rqopen2)
+          (do (return (make grpc_send_result (field code (call grpc_err_state))
+                           (field data "") (field compressed (const bool false)))))
+          (do))
+        (if (and (or (eq rtype (const u32 0)) (eq rtype (const u32 1)))
+                 (ge cnt (const u32 1)))
+          (do (let f1 (call gc_fail h (call grpc_err_state)))
+              (drop f1)
+              (return (make grpc_send_result (field code (call grpc_err_state))
+                           (field data "") (field compressed (const bool false)))))
+          (do)))
+      (do
+        ;; Server sends response messages in RESP_HEADERS.
+        (if (ne st (call grpc_call_resp_headers))
+          (do (return (make grpc_send_result (field code (call grpc_err_state))
+                           (field data "") (field compressed (const bool false)))))
+          (do))
+        (if (and (or (eq rtype (const u32 0)) (eq rtype (const u32 2)))
+                 (ge cnt (const u32 1)))
+          (do (let f2 (call gc_fail h (call grpc_err_state)))
+              (drop f2)
+              (return (make grpc_send_result (field code (call grpc_err_state))
+                           (field data "") (field compressed (const bool false)))))
+          (do))))
+    (let framed (call grpc_frame_encode_compressed msg enc))
+    (if (eq (str.len framed) (const u64 0))
+      (do (return (make grpc_send_result (field code (call grpc_err_encoding))
+                       (field data "") (field compressed (const bool false)))))
+      (do))
+    (call gc_set h (const u64 29) (add cnt (const u32 1)))
+    (return (make grpc_send_result (field code (call grpc_err_ok))
+                 (field data framed)
+                 (field compressed (ne enc (const u32 0))))))
+
+  (fn grpc_call_final_metadata
+    (doc "Return the stored trailers (or synthesized termination) metadata.")
+    (params (h i64))
+    (ret string)
+    (effects alloc)
+    (if (le h (const i64 0)) (do (return "")) (do))
+    (let pin (call gc_get_h h (const u64 15)))
+    (let ml (cast wrap u64 (call gc_get h (const u64 17))))
+    (if (and (ne pin (const i64 0)) (gt ml (const u64 0)))
+      (do (return (str.slice (str.pinned pin) (const u64 0) ml)))
+      (do))
+    (return ""))
+
+  (fn grpc_call_status_code
+    (params (h i64))
+    (ret i64)
+    (effects alloc)
+    (let r (call grpc_call_final_status h))
+    (let c (get r code))
+    (drop r)
+    (return c))
+
+  (fn grpc_call_status_message
+    (params (h i64))
+    (ret string)
+    (effects alloc)
+    (let r (call grpc_call_final_status h))
+    (let m (get r message))
+    (drop r)
+    (return m))
+
+  (fn grpc_call_status_details
+    (params (h i64))
+    (ret string)
+    (effects alloc)
+    (let r (call grpc_call_final_status h))
+    (let d (get r details))
+    (drop r)
+    (return d))
+
+  (fn grpc_call_send_probe
+    (doc "Validate whether a message send is allowed without encoding or committing it.")
+    (params (h i64) (enc u32))
+    (ret i64)
+    (effects alloc)
+    (if (le h (const i64 0)) (do (return (call grpc_err_arg))) (do))
+    (let failed (call gc_get h (const u64 20)))
+    (if (ne failed (const u32 0)) (do (return (cast wrap i64 failed))) (do))
+    (if (gt enc (const u32 2)) (do (return (call grpc_err_encoding))) (do))
+    (let role (call gc_get h (const u64 0)))
+    (let st (call grpc_call_state h))
+    (let rtype (call gc_get h (const u64 1)))
+    (let cnt (call gc_get h (const u64 29)))
+    (if (eq role (const u32 0))
+      (do
+        (let rqopen (eq (call gc_get h (const u64 23)) (const u32 0)))
+        (let stok (if (or (eq rtype (const u32 0)) (eq rtype (const u32 1)))
+                    (eq st (call grpc_call_req_headers))
+                    (or (eq st (call grpc_call_req_headers))
+                        (and (eq st (call grpc_call_resp_headers)) rqopen))))
+        (if (not stok) (do (return (call grpc_err_state))) (do))
+        (if (not rqopen) (do (return (call grpc_err_state))) (do))
+        (if (and (or (eq rtype (const u32 0)) (eq rtype (const u32 1)))
+                 (ge cnt (const u32 1)))
+          (do (let fp (call gc_fail h (call grpc_err_state)))
+              (drop fp)
+              (return (call grpc_err_state)))
+          (do)))
+      (do
+        (if (ne st (call grpc_call_resp_headers)) (do (return (call grpc_err_state))) (do))
+        (if (and (or (eq rtype (const u32 0)) (eq rtype (const u32 2)))
+                 (ge cnt (const u32 1)))
+          (do (let fp2 (call gc_fail h (call grpc_err_state)))
+              (drop fp2)
+              (return (call grpc_err_state)))
+          (do))))
+    (return (call grpc_err_ok)))
+
+  (fn grpc_call_send_commit
+    (doc "Commit one previously probed/validated outbound message send.")
+    (params (h i64))
+    (ret i64)
+    (effects alloc)
+    (if (le h (const i64 0)) (do (return (call grpc_err_arg))) (do))
+    (let failed (call gc_get h (const u64 20)))
+    (if (ne failed (const u32 0)) (do (return (cast wrap i64 failed))) (do))
+    (let cnt (call gc_get h (const u64 29)))
+    (call gc_set h (const u64 29) (add cnt (const u32 1)))
+    (return (call grpc_err_ok)))
+
 )
