@@ -30,6 +30,7 @@ angrpc implements the wire-level half of a gRPC stack in pure AnLang, with a sma
 - **gRPC framing.** Incremental `Compressed-Flag(1) + Length(4, big-endian) + Message` parser with arbitrary input splitting, frame/message size limits, strict compressed-flag vs `grpc-encoding` consistency, and gzip/deflate decompression through the AnLang standard library's zlib bindings with decompressed-size caps.
 - **gRPC call semantics.** Unary, server-streaming, client-streaming, and bidi state machines (client and server roles); request/response header validation (`:method`, `:path`, `:scheme`, `:authority`, `te`, `content-type`); trailers-only responses; status resolution rules (`grpc-status`, HTTP status fallback, missing trailers); percent-encoded `grpc-message`; `grpc-status-details-bin` (base64 `google.rpc.Status`); `grpc-timeout` parse/format; metadata validation including `-bin` base64 checks.
 - **Differential testing.** Protobuf encode/decode is compared against official C++ libprotobuf 3.21.12 (oracle driver) and Python `google.protobuf` 4.21.12 for verdicts, field values, and re-encoded bytes. gRPC semantics are checked against independent Python reference logic, spec vectors, split-invariance cases, and fuzzed/mutated frames.
+- **C ABI shared library.** `make lib` builds `build/libangrpc.so` with `include/angrpc.h` (C11 / `extern "C"`, libc-only dependency): uncompressed unary gRPC frame encode/peek/decode, protobuf varint and int32/int64/uint64/string/bytes field get/put, status/message/timeout helpers, metadata builder and flattened header validation. Outputs use caller buffers with two-stage size-query/buffer-too-small/NUL semantics; ownership, error codes and single-threaded runtime rules are documented in [`docs/C_API.md`](docs/C_API.md).
 
 ## Quick start
 
@@ -41,6 +42,9 @@ make build                 # build/angrpc, logic tests, pb/grpc drivers (--cpu n
 make test                  # logic_test, logic_pb_test, pb_test.py, grpc_test.py
 make build-bench           # libprotobuf C++ bench, angrpc native + baseline
 make bench                 # 3 x 15-round alternating benchmark table
+make lib                   # build/libangrpc.so from src/capi.anl + include/angrpc.h
+make capi-test             # ctypes (413 checks) + C11 (96 checks) C ABI smoke tests
+make bench-capi            # local C ABI microbenchmark vs minimal C reference
 ```
 
 Overrides:
@@ -68,7 +72,7 @@ Metadata is flattened as repeated `u32le name_len, name, u32le value_len, value`
 
 ## API
 
-Sources live in [`src/`](src): `wire.anl` (varints/zigzag/fixed/tags), `pb.anl` (message decode/encode/accessors/builders), `schema.anl` (`FileDescriptorSet` loader), `float_bits.anl`, `model.anl` (error/type/status constants and result types), `grpc_frame.anl` (framing + zlib), `grpc_headers.anl`, `grpc_meta.anl`, `grpc_status.anl`, `grpc_call.anl`, `api.anl` (façade helpers), and `main.anl` (CLI).
+Sources live in [`src/`](src): `wire.anl` (varints/zigzag/fixed/tags), `pb.anl` (message decode/encode/accessors/builders), `schema.anl` (`FileDescriptorSet` loader), `float_bits.anl`, `model.anl` (error/type/status constants and result types), `grpc_frame.anl` (framing + zlib), `grpc_headers.anl`, `grpc_meta.anl`, `grpc_status.anl`, `grpc_call.anl`, `api.anl` (façade helpers), `capi.anl` (C ABI exports for `include/angrpc.h`), and `main.anl` (CLI).
 
 ### Protobuf
 
@@ -149,6 +153,29 @@ Decode entry points: `pb_decode(h, bytes)` and `pb_decode_with_limits(h, bytes, 
 
 Roles: `0` client, `1` server; RPC types: `0` unary, `1` server-streaming, `2` client-streaming, `3` bidi. Events (`grpc_call_event_*`) report request/response headers, messages, trailers, final status, and errors. Duplicate singleton metadata, invalid names/values, non-base64 `-bin` values, and content-type/te/pseudo-header violations are rejected with `grpc_err_*` codes (see `model.anl`).
 
+### C ABI
+
+`include/angrpc.h` and `build/libangrpc.so` expose the unary frame/field/status/timeout/metadata path to C11 and C++ callers (31 exported `angrpc_*` symbols, `ldd` shows only libc/runtime):
+
+```c
+#include "angrpc.h"
+uint8_t msg[16], frame[32], out[16], reply_msg[8], reply[32];
+size_t n1 = 0, n2 = 0, flen = 0, rlen = 0, rn = 0, rflen = 0;
+angrpc_field_put_int32(msg, sizeof msg, 1, 3, &n1);
+angrpc_field_put_int32(msg + n1, sizeof msg - n1, 2, 4, &n2);
+angrpc_frame_encode(msg, n1 + n2, ANGRPC_DEFAULT_MAX_MESSAGE, frame, sizeof frame, &flen);
+int64_t fail = -1;
+angrpc_parse_unary_body(frame, flen, ANGRPC_DEFAULT_MAX_MESSAGE, out, sizeof out, &rlen, &fail);
+int32_t a = 0, b = 0;
+bool fa = false, fb = false;
+angrpc_field_get_int32(out, rlen, 1, &a, &fa);
+angrpc_field_get_int32(out, rlen, 2, &b, &fb);
+angrpc_field_put_int32(reply_msg, sizeof reply_msg, 1, a + b, &rn);
+angrpc_frame_encode(reply_msg, rn, ANGRPC_DEFAULT_MAX_MESSAGE, reply, sizeof reply, &rflen);
+```
+
+All functions return `ANGRPC_OK` (0) or a negative `ANGRPC_ERR_*` code (header validation returns positive `grpc_err_*`, status resolution returns 0..16); `angrpc_*_free` only applies to the opaque metadata builder handle. See [`docs/C_API.md`](docs/C_API.md) for the full buffer contract, error codes, ownership/thread rules, compatibility notes with the libuvcpp `grpc_*` helpers, and the local microbenchmark.
+
 ## Compliance
 
 The functional authorities are **protobuf 3.21.12** (C++ libprotobuf and Python `google.protobuf`) and the **gRPC over HTTP/2 specification / grpc-go semantics**.
@@ -157,6 +184,7 @@ The functional authorities are **protobuf 3.21.12** (C++ libprotobuf and Python 
 - `tests/logic_pb_test.anl` — AnLang unit assertions for schema loading, decode/encode, nesting, maps, oneofs, packed fields, and proto2.
 - `tests/pb_test.py` + `tests/pb_driver.anl` + `tests/cpp/pb_oracle.cpp` — **5225 protobuf cases** (1913 valid, 3283 invalid): verdicts compared with C++ libprotobuf and Python protobuf, decoded field values compared with Python, and re-encoded bytes compared with C++ (about 1300–1340 exact byte matches; about 270–300 classified lenient differences, mostly unspecified map iteration order plus strict varint-overflow/proto2-UTF-8 rules; exact/lenient counts vary slightly between runs with libprotobuf map order). **0 mismatches.**
 - `tests/grpc_test.py` + `tests/grpc_driver.anl` — **962 checks, 0 failures**: framing/gzip/deflate, split-invariance at byte/step boundaries, fuzzed frames against an independent Python reference parser, status/trailers/trailers-only/status-details, timeout parsing, percent-encoding, metadata validation, and all four RPC shapes for both roles.
+- `tests/capi_smoke.py` (ctypes) + `tests/capi_c_smoke.c` (C11) — **413 + 96 checks, 0 failures**: C ABI varint/field/frame boundary and error vectors, sum request/response bytes (`3+4 → 7` and `150+1 → 151`), string/bytes/search rules, buffer-too-small/size-query/NUL semantics, metadata builder/validation, header validation, status/timeout/escape vectors, and handle/free rules.
 
 The few intentional strictness differences from libprotobuf (varint overflow rejection, UTF-8 validation on proto2 strings) and the test methodology are documented in [`docs/COMPLIANCE.md`](docs/COMPLIANCE.md).
 
@@ -197,6 +225,7 @@ Notes on interpretation:
 
 - [`docs/COMPLIANCE.md`](docs/COMPLIANCE.md) — protobuf/gRPC semantics, differential test corpus, classified deviations, and test commands.
 - [`docs/BENCHMARKS.md`](docs/BENCHMARKS.md) — benchmark environment, workloads, raw results, and bottleneck analysis.
+- [`docs/C_API.md`](docs/C_API.md) — C ABI shared library: build, buffer/ownership/thread rules, error codes, 31 exported functions, compatibility notes, tests, and local microbenchmark.
 - [`CONTRIBUTING.md`](CONTRIBUTING.md), [`GOVERNANCE.md`](GOVERNANCE.md), [`SECURITY.md`](SECURITY.md), [`CODE_OF_CONDUCT.md`](CODE_OF_CONDUCT.md), [`DISCLAIMER.md`](DISCLAIMER.md), [`AGENTS.md`](AGENTS.md), [`CHANGELOG.md`](CHANGELOG.md), [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md).
 
 ## Status

@@ -24,6 +24,8 @@ make schemas                    # protoc 3.21.12 -> build/schemas/*.pb, build/cp
 make pb-test                    # tests/pb_test.py (needs libprotobuf C++ oracle)
 make grpc-test                  # tests/grpc_test.py
 make test                       # logic-test + pb-test + grpc-test
+make capi-test                  # C ABI smoke: tests/capi_smoke.py + capi_c_smoke.c
+make bench-capi                 # optional C ABI microbenchmark (not HttpArena)
 ```
 
 The Makefile defaults to the workspace reference tree
@@ -188,6 +190,21 @@ vectors. Six suites run (latest local run: **962 checks, 0 failures**):
    request/response payloads; deferred `grpc-status-details-bin` in trailers;
    reset/limits; event sequences; and split-invariance of call `on_data`
    streams (whole, byte-by-byte, 3-byte chunks).
+
+C ABI smoke suites (`make capi-test`, latest local run: **413 ctypes checks +
+96 C11 checks, 0 failures**): `tests/capi_smoke.py` exercises varint and
+field/frame boundaries and errors, missing/duplicate/unknown wire fields,
+string UTF-8 vs raw bytes, size-query/buffer-too-small/NUL buffer semantics,
+frame stream `consumed`, unary `fail_status` mapping, sum request/response
+bytes (`field1=3, field2=4` -> reply `field1=7`; `150+1` -> `151`), status
+names/resolution, percent-escaping/unescaping, timeout vectors, metadata
+builder validation and request/response header vectors from
+`tests/grpc_test.py`; `tests/capi_c_smoke.c` compiles with
+`clang -std=c11 -O2 -Wall -Wextra -Werror` and covers the same ABI surface
+from C11. These tests do not change existing protobuf/gRPC semantics or add
+classified differences; the exact C ABI contract and limitations (Linux
+x86-64, no compressed frames/streaming/call handles/schema helpers) are in
+[`docs/C_API.md`](C_API.md).
 
 gRPC error codes (`src/model.anl`): `0` ok, `1` invalid compressed flag,
 `2` frame length limit, `3` unsupported encoding, `4` flag/encoding mismatch,

@@ -30,6 +30,7 @@ angrpc 用纯 AnLang 实现 gRPC 协议栈的线格式部分，代码精简、�
 - **gRPC 成帧。** 增量解析 `Compressed-Flag(1) + Length(4, 大端) + Message`，支持任意输入切分、帧/消息大小上限、压缩标志与 `grpc-encoding` 严格一致性校验，以及经 AnLang 标准库 zlib 绑定的 gzip/deflate 解压与解压后大小上限。
 - **gRPC 调用语义。** unary / server-streaming / client-streaming / bidi 四类状态机（客户端与服务端角色）；请求/响应头校验（`:method`、`:path`、`:scheme`、`:authority`、`te`、`content-type`）；trailers-only 响应；状态判定规则（`grpc-status`、HTTP 状态回退、缺失 trailers）；percent-encoding 的 `grpc-message`；`grpc-status-details-bin`（base64 `google.rpc.Status`）；`grpc-timeout` 解析/格式化；元数据校验（含 `-bin` base64 检查）。
 - **对拍测试。** protobuf 编解码与官方 C++ libprotobuf 3.21.12（oracle driver）及 Python `google.protobuf` 4.21.12 比对判定、字段值、重新编码字节。gRPC 语义对照独立 Python 参考逻辑、规范向量、split-invariance 用例与 fuzz/变异帧。
+- **C ABI 共享库。** `make lib` 生成 `build/libangrpc.so` 与 `include/angrpc.h`（C11 / `extern "C"`，仅依赖 libc）：非压缩 unary gRPC 帧编码/peek/解码、protobuf varint 与 int32/int64/uint64/string/bytes 字段读写、状态/message/timeout 辅助、元数据构造器与扁平头部校验。输出采用调用方缓冲区的两段式 size query / buffer-too-small / NUL 语义；所有权、错误码与单线程运行时规则见 [`docs/C_API.md`](docs/C_API.md)。
 
 ## 快速开始
 
@@ -41,6 +42,9 @@ make build                 # build/angrpc、logic 测试、pb/grpc driver（--cp
 make test                  # logic_test、logic_pb_test、pb_test.py、grpc_test.py
 make build-bench           # libprotobuf C++ bench、angrpc native + baseline
 make bench                 # 3 x 15 轮交替基准表
+make lib                   # 由 src/capi.anl 构建 build/libangrpc.so + include/angrpc.h
+make capi-test             # C ABI 冒烟：ctypes（413 项）+ C11（96 项）
+make bench-capi            # C ABI 本地微基准（对比极简 C 参考）
 ```
 
 变量覆盖：
@@ -68,7 +72,7 @@ build/angrpc timeout      100m
 
 ## API
 
-源码位于 [`src/`](src)：`wire.anl`（varint/zigzag/fixed/tag）、`pb.anl`（消息解码/编码/访问器/构造器）、`schema.anl`（`FileDescriptorSet` 加载）、`float_bits.anl`、`model.anl`（错误/类型/状态常量与结果类型）、`grpc_frame.anl`（成帧 + zlib）、`grpc_headers.anl`、`grpc_meta.anl`、`grpc_status.anl`、`grpc_call.anl`、`api.anl`（门面辅助函数）、`main.anl`（CLI）。
+源码位于 [`src/`](src)：`wire.anl`（varint/zigzag/fixed/tag）、`pb.anl`（消息解码/编码/访问器/构造器）、`schema.anl`（`FileDescriptorSet` 加载）、`float_bits.anl`、`model.anl`（错误/类型/状态常量与结果类型）、`grpc_frame.anl`（成帧 + zlib）、`grpc_headers.anl`、`grpc_meta.anl`、`grpc_status.anl`、`grpc_call.anl`、`api.anl`（门面辅助函数）、`capi.anl`（C ABI 导出，对应 `include/angrpc.h`）、`main.anl`（CLI）。
 
 ### Protobuf
 
@@ -149,6 +153,29 @@ build/angrpc timeout      100m
 
 角色：`0` 客户端、`1` 服务端；RPC 类型：`0` unary、`1` server-streaming、`2` client-streaming、`3` bidi。事件（`grpc_call_event_*`）报告请求/响应头、消息、trailers、最终状态与错误。重复单例元数据、非法 name/value、非 base64 的 `-bin` 值、content-type/te/pseudo-header 违规都会返回 `grpc_err_*` 错误码（见 `model.anl`）。
 
+### C ABI
+
+`include/angrpc.h` 与 `build/libangrpc.so` 向 C11 / C++ 调用方暴露 unary 帧/字段/状态/超时/元数据路径（31 个 `angrpc_*` 导出符号，`ldd` 仅依赖 libc/运行时）：
+
+```c
+#include "angrpc.h"
+uint8_t msg[16], frame[32], out[16], reply_msg[8], reply[32];
+size_t n1 = 0, n2 = 0, flen = 0, rlen = 0, rn = 0, rflen = 0;
+angrpc_field_put_int32(msg, sizeof msg, 1, 3, &n1);
+angrpc_field_put_int32(msg + n1, sizeof msg - n1, 2, 4, &n2);
+angrpc_frame_encode(msg, n1 + n2, ANGRPC_DEFAULT_MAX_MESSAGE, frame, sizeof frame, &flen);
+int64_t fail = -1;
+angrpc_parse_unary_body(frame, flen, ANGRPC_DEFAULT_MAX_MESSAGE, out, sizeof out, &rlen, &fail);
+int32_t a = 0, b = 0;
+bool fa = false, fb = false;
+angrpc_field_get_int32(out, rlen, 1, &a, &fa);
+angrpc_field_get_int32(out, rlen, 2, &b, &fb);
+angrpc_field_put_int32(reply_msg, sizeof reply_msg, 1, a + b, &rn);
+angrpc_frame_encode(reply_msg, rn, ANGRPC_DEFAULT_MAX_MESSAGE, reply, sizeof reply, &rflen);
+```
+
+所有函数返回 `ANGRPC_OK`（0）或负的 `ANGRPC_ERR_*` 错误码（头部校验返回正的 `grpc_err_*`，状态判定返回 0..16）；`angrpc_*_free` 仅用于不透明元数据构造器句柄。完整缓冲契约、错误码、所有权/线程规则、与 libuvcpp `grpc_*` helper 的语义对照及本地微基准见 [`docs/C_API.md`](docs/C_API.md)。
+
 ## 合规性
 
 功能权威为 **protobuf 3.21.12**（C++ libprotobuf 与 Python `google.protobuf`）以及 **gRPC over HTTP/2 规范 / grpc-go 语义**。
@@ -157,6 +184,7 @@ build/angrpc timeout      100m
 - `tests/logic_pb_test.anl` — AnLang 单元断言：schema 加载、编解码、嵌套、map、oneof、packed、proto2。
 - `tests/pb_test.py` + `tests/pb_driver.anl` + `tests/cpp/pb_oracle.cpp` — **5225 条 protobuf 用例**（1913 合法、3283 非法）：判定与 C++ libprotobuf 和 Python protobuf 对齐，解码字段值与 Python 比对，重新编码字节与 C++ 比对（约 1300–1340 条逐字节一致；约 270–300 条已分类宽松差异，主要是未规定的 map 迭代顺序，以及严格 varint 溢出 / proto2 UTF-8 规则；逐字节/宽松条数会随 libprotobuf map 顺序在运行间略有波动）。**0 不一致。**
 - `tests/grpc_test.py` + `tests/grpc_driver.anl` — **962 项检查，0 失败**：成帧/gzip/deflate、逐字节/分步切分不变性、对独立 Python 参考解析器的 fuzz 帧、状态/trailers/trailers-only/status-details、超时解析、percent-encoding、元数据校验，以及两种角色下的四种 RPC 形态。
+- `tests/capi_smoke.py`（ctypes）+ `tests/capi_c_smoke.c`（C11） — **413 + 96 项检查，0 失败**：C ABI varint/字段/帧边界与错误向量、sum 请求/响应字节（`3+4 → 7` 与 `150+1 → 151`）、string/bytes 与字段扫描规则、buffer-too-small/size-query/NUL 语义、元数据构造器/校验、头部校验、状态/超时/转义向量以及句柄/free 规则。
 
 与 libprotobuf 的少量有意严格差异（varint 溢出拒绝、proto2 string 字段 UTF-8 校验）及测试方法记录在 [`docs/COMPLIANCE.md`](docs/COMPLIANCE.md)。
 
@@ -197,6 +225,7 @@ build/angrpc timeout      100m
 
 - [`docs/COMPLIANCE.md`](docs/COMPLIANCE.md) — protobuf/gRPC 语义、对拍语料、已分类差异与测试命令。
 - [`docs/BENCHMARKS.md`](docs/BENCHMARKS.md) — 基准环境、负载、原始结果与瓶颈分析。
+- [`docs/C_API.md`](docs/C_API.md) — C ABI 共享库：构建、缓冲/所有权/线程规则、错误码、31 个导出函数、兼容性说明、测试与本地微基准。
 - [`CONTRIBUTING.md`](CONTRIBUTING.md)、[`GOVERNANCE.md`](GOVERNANCE.md)、[`SECURITY.md`](SECURITY.md)、[`CODE_OF_CONDUCT.md`](CODE_OF_CONDUCT.md)、[`DISCLAIMER.md`](DISCLAIMER.md)、[`AGENTS.md`](AGENTS.md)、[`CHANGELOG.md`](CHANGELOG.md)、[`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md)。
 
 ## 状态

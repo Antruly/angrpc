@@ -9,6 +9,20 @@ Entries are generated from conventional commit subjects.
 
 ### Added
 
+- C ABI shared library: `src/capi.anl` exports 31 `angrpc_*` functions in
+  `build/libangrpc.so` with the public C11/C++ header `include/angrpc.h`
+  (`make lib`). It covers uncompressed 5-byte gRPC frame encode/peek/decode/
+  exact/unary-body parsing, protobuf varint and int32/int64/uint64/string/bytes
+  field get/put, status name/resolution, `grpc-message` escape/unescape,
+  `grpc-timeout` parse/format, flattened metadata/header validation, and an
+  opaque metadata builder handle, with caller-buffer two-stage size-query/
+  buffer-too-small/NUL semantics and documented `ANGRPC_ERR_*` codes.
+- C ABI validation and documentation: `tests/capi_smoke.py` (ctypes, 413
+  checks), `tests/capi_c_smoke.c` (C11, 96 checks), `make capi-test`,
+  `make bench-capi` (`tests/bench/bench_capi.c` / `bench_capi.py`), and
+  `docs/C_API.md` covering buffer/ownership/thread rules, error codes,
+  compatibility notes with the libuvcpp `grpc_*` helper semantics, and local
+  microbenchmark results; README/README.zh-CN updated.
 - `grpc_frame_peek` stateless single-frame fast path with packed
   status/flag/length result and `grpc_frame_peek_status`,
   `grpc_frame_peek_flag`, `grpc_frame_peek_len` accessors; logic tests cover
