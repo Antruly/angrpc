@@ -221,6 +221,27 @@ def test_varint(lib):
     ok(rc == ERR_INVALID_ARGUMENT, "varint_put null out_len")
     rc = lib.angrpc_varint_put(1, out_buf(1), 1, ctypes.byref(n))
     ok(rc == OK and n.value == 1, "varint_put exact cap")
+    # Packed 7/8-byte path: exact cap, trailing NUL, and unaligned destination.
+    for v in [(1 << 47) + 9, (1 << 55) + 5]:
+        want = pb_varint(v)
+        for off in (0, 1):
+            raw = out_buf(len(want) + 2, 0xAA)
+            # Make cap leave the sentinel after the payload untouched.
+            ptr = ctypes.cast(ctypes.byref(raw, off), P_U8)
+            cap = len(want)
+            n = sz(0xDEAD)
+            rc = lib.angrpc_varint_put(v, ptr, cap, ctypes.byref(n))
+            got = bytes(raw[off:off + n.value])
+            ok(rc == OK and n.value == len(want) and got == want and
+               raw[off + len(want)] == 0xAA,
+               f"varint_put packed exact-cap off={off} v={v}")
+            raw2 = out_buf(len(want) + 2, 0xAA)
+            ptr2 = ctypes.cast(ctypes.byref(raw2, off), P_U8)
+            n = sz(0xDEAD)
+            rc = lib.angrpc_varint_put(v, ptr2, len(want) + 2, ctypes.byref(n))
+            got2 = bytes(raw2[off:off + n.value])
+            ok(rc == OK and got2 == want and raw2[off + len(want)] == 0,
+               f"varint_put packed NUL off={off} v={v}")
 
 
 # ---------------------------------------------------------------------------
@@ -287,6 +308,12 @@ def test_fields(lib):
     ok(rc == OK and not found and gv == 0, "get_int32 missing other field")
     rc, gv, found = get_field_i32(lib, b"\x08\x01\x08\x02", 1)
     ok(rc == OK and found and gv == 2, "get_int32 duplicate last wins")
+    rc, gv, found = get_field_i32(lib, b"\x08\x01\x10\x02\x08\x09", 1)
+    ok(rc == OK and found and gv == 9, "get_int32 tail pair last wins")
+    rc, gv, found = get_field_i32(lib, b"\x08\x03\x10\x04\x08", 1)
+    ok(rc == ERR_TRUNCATED, "get_int32 trailing odd byte falls back")
+    rc, gv, found = get_field_i32(lib, b"\x08\x07\x08\x03\x10\x04\x08\x01", 1)
+    ok(rc == OK and found and gv == 1, "get_int32 four-pair loop last wins")
     # Skip wire 1 (fixed64), wire 2 (len-delimited), wire 5 (fixed32).
     msg = (b"\x09" + b"\x01\x02\x03\x04\x05\x06\x07\x08" +
            b"\x12\x03abc" + b"\x1d\x01\x02\x03\x04" + b"\x08\x2a")
