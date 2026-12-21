@@ -228,6 +228,24 @@
     (let pk9 (call grpc_frame_peek both (const u64 4) (const u64 5)))
     (call assert_eq_i64 (call grpc_frame_peek_status pk9) (const i64 0))
     (call assert_eq_u64 (call grpc_frame_peek_len pk9) (const u64 0))
+    ;; Nonzero offset preserves compressed flag and length.
+    (let cboth (str.concat "xxxx" cpf))
+    (let pk10 (call grpc_frame_peek cboth (const u64 4) (const u64 7)))
+    (call assert_eq_i64 (call grpc_frame_peek_status pk10) (const i64 0))
+    (call assert_eq_u32 (call grpc_frame_peek_flag pk10) (const u32 1))
+    (call assert_eq_u64 (call grpc_frame_peek_len pk10) (const u64 2))
+    ;; Flag error takes precedence when the length is also truncated.
+    (let bothbad (call bytes_hex "02000000056865"))
+    (call assert_eq_i64 (call grpc_frame_peek_status
+                          (call grpc_frame_peek bothbad (const u64 0) (str.len bothbad)))
+                        (call grpc_err_flag))
+    ;; Bounds checks win over header errors, including huge len/off wraparound.
+    (call assert_eq_i64 (call grpc_frame_peek_status
+                          (call grpc_frame_peek badpf (const u64 0) (const u64 18446744073709551615)))
+                        (call grpc_err_arg))
+    (call assert_eq_i64 (call grpc_frame_peek_status
+                          (call grpc_frame_peek badpf (const u64 1) (const u64 18446744073709551615)))
+                        (call grpc_err_arg))
     ;; encode_to_buffer small-frame fast path is byte-exact across repeated calls.
     (let eb (bytes.new (const u64 64)))
     (let en1 (call grpc_frame_encode_to_buffer eb "hi"))
