@@ -9,6 +9,17 @@ Entries are generated from conventional commit subjects.
 
 ### Added
 
+- Transport-neutral stream C ABI (`include/angrpc_transport.h`) and an
+  `libanhttp2.so` C ABI adapter (`src/transport/angrpc_transport.cpp`,
+  baseline `453f55c` driver API only), plus reusable gRPC-over-H2 client/server
+  helpers (`include/angrpc_h2.h`, `src/transport/angrpc_grpc_h2.cpp`). New
+  `make h2-test` runs an in-memory end-to-end suite (`tests/h2/h2_e2e.cpp`,
+  276 checks) covering unary/client-stream/server-stream/bidi, metadata,
+  gzip/deflate, deadline/cancel/RST_STREAM, 300 KiB flow control, 8-stream
+  multiplexing and keepalive PING, and an independent curl/nghttp2 HTTP/2
+  interop test over a real POSIX socket h2c harness
+  (`tests/h2/h2_server.cpp` + `tests/h2/curl_h2_test.py`, 21 checks). Documented
+  in `docs/TRANSPORT.md`.
 - Full call semantics and C ABI extension: `grpc_call` now supports outbound
   framing (`grpc_call_send_message` with gzip/deflate), host-driven
   deadline/timeout expiry with `DEADLINE_EXCEEDED`, local cancellation,

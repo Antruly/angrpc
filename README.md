@@ -44,6 +44,8 @@ make build-bench           # libprotobuf C++ bench, angrpc native + baseline
 make bench                 # 3 x 15-round alternating benchmark table
 make lib                   # build/libangrpc.so from src/capi.anl + include/angrpc.h
 make capi-test             # ctypes (413 checks) + C11 (96 checks) C ABI smoke tests
+make capi-full-test       # full C ABI suites: ctypes (215 checks) + C11 (90 checks)
+make h2-test              # HTTP/2 adapter e2e (276) + curl/nghttp2 interop (21)
 make bench-capi            # local C ABI microbenchmark vs minimal C reference
 ```
 
@@ -225,7 +227,8 @@ Notes on interpretation:
 
 - [`docs/COMPLIANCE.md`](docs/COMPLIANCE.md) — protobuf/gRPC semantics, differential test corpus, classified deviations, and test commands.
 - [`docs/BENCHMARKS.md`](docs/BENCHMARKS.md) — benchmark environment, workloads, raw results, and bottleneck analysis.
-- [`docs/C_API.md`](docs/C_API.md) — C ABI shared library: build, buffer/ownership/thread rules, error codes, 31 exported functions, compatibility notes, tests, and local microbenchmark.
+- [`docs/C_API.md`](docs/C_API.md) — C ABI shared library: build, buffer/ownership/thread rules, error codes, 134 exported functions (legacy 31 plus call/stream/schema/compression extensions), compatibility notes, tests, and local microbenchmark.
+- [`docs/TRANSPORT.md`](docs/TRANSPORT.md) — transport-neutral C ABI, libanhttp2 adapter, gRPC-over-H2 helpers, end-to-end tests and curl/nghttp2 interop status.
 - [`CONTRIBUTING.md`](CONTRIBUTING.md), [`GOVERNANCE.md`](GOVERNANCE.md), [`SECURITY.md`](SECURITY.md), [`CODE_OF_CONDUCT.md`](CODE_OF_CONDUCT.md), [`DISCLAIMER.md`](DISCLAIMER.md), [`AGENTS.md`](AGENTS.md), [`CHANGELOG.md`](CHANGELOG.md), [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md).
 
 ## Status

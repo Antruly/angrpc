@@ -202,9 +202,34 @@ builder validation and request/response header vectors from
 `tests/grpc_test.py`; `tests/capi_c_smoke.c` compiles with
 `clang -std=c11 -O2 -Wall -Wextra -Werror` and covers the same ABI surface
 from C11. These tests do not change existing protobuf/gRPC semantics or add
-classified differences; the exact C ABI contract and limitations (Linux
-x86-64, no compressed frames/streaming/call handles/schema helpers) are in
+classified differences; the exact C ABI contract and limitations are in
 [`docs/C_API.md`](C_API.md).
+
+Full C ABI and call-semantics extension (`make capi-full-test`, latest local
+run: **215 ctypes checks + 90 C11 checks, 0 failures**): `tests/capi_full_smoke.py`
+covers all-wire field helpers (wire 0/1/2/5, zigzag, floats/doubles, raw field
+pass-through), gzip/deflate compression and compressed frames with bomb bounds,
+metadata/status/details parsing, the full call handle (all four RPC types,
+gzip response, trailers-only, deadline `DEADLINE_EXCEEDED`, cancel,
+RST_STREAM mapping, limits/events), schema-backed message differential checks
+against Python protobuf (Scalars all wire types, Complex nested/packed/map/
+oneof/proto3-optional/enums/unknown-field tail preservation, proto2 required/
+packed/group/defaults) and a 150-case mutate/random fuzz loop;
+`tests/capi_full_c_smoke.c` (C11 `-Wall -Wextra -Werror`, 90 checks) covers the
+same categories from pure C. AnLang `logic_test` adds call deadline/cancel/RST/
+bidi/compressed-send checks.
+
+HTTP/2 transport adapter and end-to-end verification (`make h2-test`):
+`tests/h2/h2_e2e.cpp` (276 checks) exercises the transport-neutral interface
+with the libanhttp2 C ABI adapter across unary and all streaming RPC shapes,
+metadata, gzip/deflate, trailer-only errors/details, deadline/cancel
+RST_STREAM propagation, 300 KiB flow control with 32 KiB windows, 8-stream
+multiplexing and keepalive PING; `tests/h2/h2_server.cpp` is a POSIX-socket h2c
+harness checked by independent HTTP/2 client `curl 8.5.0` with `nghttp2/1.59.0`
+(`tests/h2/curl_h2_test.py`, 21 checks: headers, trailers, raw gRPC framing
+bytes, 130 KB flow-control echo, trailers-only error/status). No independent
+gRPC implementation is installed on this host, so gRPC-to-gRPC wire interop is
+not claimed; details are in [`docs/TRANSPORT.md`](TRANSPORT.md).
 
 gRPC error codes (`src/model.anl`): `0` ok, `1` invalid compressed flag,
 `2` frame length limit, `3` unsupported encoding, `4` flag/encoding mismatch,
@@ -219,10 +244,15 @@ content-type, `14` invalid call state transition, `15` missing trailers/status,
 
 ### Boundaries not claimed
 
-- angrpc does not implement HPACK, HTTP/2 frame multiplexing, flow control,
-  TLS, sockets, servers, or an event loop. Header/trailer inputs are already
-  decoded metadata lists in the documented flattened format.
-- gRPC health checking, reflection, and generated service stubs are upper-layer
-  concerns and are not implemented.
-- The optional `anhttp2` HPACK/HTTP2 integration is not linked; no end-to-end
-  HTTP/2 benchmark is claimed.
+- The core AnLang library and `libangrpc.so` do not implement HPACK, HTTP/2
+  framing/multiplexing, TLS, sockets, servers or an event loop; header/trailer
+  inputs are already decoded metadata lists. The separate opt-in C++ adapter
+  (`libangrpc_transport.so`) links the baseline `libanhttp2.so` driver and a
+  POSIX-socket test harness to verify gRPC over HTTP/2 end to end.
+- TLS, retries/hedging, interceptors, load balancing, health checking,
+  reflection and generated service stubs are upper-layer concerns and are not
+  implemented.
+- Independently installed gRPC C++/Python/Go implementations were not available
+  on this host; independent interop is checked with curl/nghttp2 over raw gRPC
+  framing, not with a gRPC peer. No end-to-end benchmark against a third-party
+  HTTP/2 gRPC server is claimed.

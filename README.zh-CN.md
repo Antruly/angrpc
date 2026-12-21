@@ -44,6 +44,8 @@ make build-bench           # libprotobuf C++ bench、angrpc native + baseline
 make bench                 # 3 x 15 轮交替基准表
 make lib                   # 由 src/capi.anl 构建 build/libangrpc.so + include/angrpc.h
 make capi-test             # C ABI 冒烟：ctypes（413 项）+ C11（96 项）
+make capi-full-test        # 全量 C ABI：ctypes（215 项）+ C11（90 项）
+make h2-test               # HTTP/2 适配端到端（276）+ curl/nghttp2 互操作（21）
 make bench-capi            # C ABI 本地微基准（对比极简 C 参考）
 ```
 
@@ -225,7 +227,8 @@ angrpc_frame_encode(reply_msg, rn, ANGRPC_DEFAULT_MAX_MESSAGE, reply, sizeof rep
 
 - [`docs/COMPLIANCE.md`](docs/COMPLIANCE.md) — protobuf/gRPC 语义、对拍语料、已分类差异与测试命令。
 - [`docs/BENCHMARKS.md`](docs/BENCHMARKS.md) — 基准环境、负载、原始结果与瓶颈分析。
-- [`docs/C_API.md`](docs/C_API.md) — C ABI 共享库：构建、缓冲/所有权/线程规则、错误码、31 个导出函数、兼容性说明、测试与本地微基准。
+- [`docs/C_API.md`](docs/C_API.md) — C ABI 共享库：构建、缓冲/所有权/线程规则、错误码、134 个导出函数（原 31 个 + 调用/流式/schema/压缩扩展）、兼容性说明、测试与本地微基准。
+- [`docs/TRANSPORT.md`](docs/TRANSPORT.md) — 传输无关 C ABI、libanhttp2 适配层、gRPC-over-H2 辅助、端到端测试与 curl/nghttp2 互操作状态。
 - [`CONTRIBUTING.md`](CONTRIBUTING.md)、[`GOVERNANCE.md`](GOVERNANCE.md)、[`SECURITY.md`](SECURITY.md)、[`CODE_OF_CONDUCT.md`](CODE_OF_CONDUCT.md)、[`DISCLAIMER.md`](DISCLAIMER.md)、[`AGENTS.md`](AGENTS.md)、[`CHANGELOG.md`](CHANGELOG.md)、[`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md)。
 
 ## 状态

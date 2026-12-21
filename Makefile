@@ -9,6 +9,9 @@ PROTO_PY := $(PROTOBUF_DIR)/usr/lib/python3/dist-packages
 CC := clang
 CXX := clang++
 PYTHON ?= /usr/bin/python3.12
+ANHTTP2_DIR ?= /home/zwy/projects/anhttp2
+ANHTTP2_INC := $(ANHTTP2_DIR)/include
+ANHTTP2_LIBDIR := $(ANHTTP2_DIR)/build
 
 export ANLANG_INCLUDE_PATH := $(ANLANG_STD)
 export ANLANG_CLANG
@@ -19,7 +22,7 @@ LIBSRC := src/capi.anl src/model.anl src/wire.anl src/grpc_meta.anl \
           src/grpc_status.anl src/grpc_headers.anl src/grpc_frame.anl \
           src/grpc_call.anl src/pb.anl src/schema.anl src/float_bits.anl
 
-.PHONY: all prepare build build-baseline schemas pb-oracle build-bench check fmt test pb-test grpc-test logic-test bench lib capi-smoke capi-test capi-full-test bench-capi clean
+.PHONY: all prepare build build-baseline schemas pb-oracle build-bench check fmt test pb-test grpc-test logic-test bench lib transport-lib capi-smoke capi-test capi-full-test h2-test bench-capi clean
 
 all: build
 
@@ -109,6 +112,29 @@ capi-full-test: lib schemas
 	$(CC) -std=c11 -O2 -Wall -Wextra -Werror -Iinclude tests/capi_full_c_smoke.c \
 		-L$(BUILD) -langrpc -Wl,-rpath,'$$ORIGIN' -o $(BUILD)/capi_full_c_smoke && \
 		(ulimit -S -v 2000000 2>/dev/null || true; timeout 60 ./$(BUILD)/capi_full_c_smoke)
+
+TRANSPORT_SRC := src/transport/angrpc_transport.cpp src/transport/angrpc_grpc_h2.cpp
+transport-lib: $(BUILD)/libangrpc_transport.so
+
+$(BUILD)/libangrpc_transport.so: $(TRANSPORT_SRC) include/angrpc_transport.h include/angrpc_h2.h $(BUILD)/libangrpc.so | prepare
+	@test -f $(ANHTTP2_LIBDIR)/libanhttp2.so || { echo "missing $(ANHTTP2_LIBDIR)/libanhttp2.so; build anhttp2 first"; exit 1; }
+	$(CXX) -O2 -std=c++17 -fPIC -shared -Iinclude -I$(ANHTTP2_INC) $(TRANSPORT_SRC) \
+		-L$(BUILD) -langrpc -L$(ANHTTP2_LIBDIR) -lanhttp2 \
+		-Wl,-rpath,'$$ORIGIN:$(ANHTTP2_LIBDIR)' -o $@
+
+H2_SERVER_BIN := $(BUILD)/h2_server
+$(H2_SERVER_BIN): tests/h2/h2_server.cpp $(BUILD)/libangrpc_transport.so $(BUILD)/libangrpc.so include/angrpc.h include/angrpc_h2.h include/angrpc_transport.h | prepare
+	$(CXX) -O2 -std=c++17 -Iinclude tests/h2/h2_server.cpp \
+		-L$(BUILD) -langrpc_transport -langrpc -Wl,-rpath,'$$ORIGIN' -o $@
+
+H2_BIN := $(BUILD)/h2_e2e
+$(H2_BIN): tests/h2/h2_e2e.cpp $(BUILD)/libangrpc_transport.so $(BUILD)/libangrpc.so include/angrpc.h include/angrpc_h2.h include/angrpc_transport.h | prepare
+	$(CXX) -O2 -std=c++17 -Iinclude tests/h2/h2_e2e.cpp \
+		-L$(BUILD) -langrpc_transport -langrpc -Wl,-rpath,'$$ORIGIN' -o $@
+
+h2-test: $(H2_BIN) $(H2_SERVER_BIN) schemas
+	ulimit -S -v 2000000 2>/dev/null || true; timeout 120 ./$(H2_BIN)
+	ulimit -S -v 2000000 2>/dev/null || true; timeout 120 $(PYTHON) tests/h2/curl_h2_test.py
 
 bench: build build-bench
 	./tests/bench/run_bench.sh
