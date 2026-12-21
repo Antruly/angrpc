@@ -69,6 +69,28 @@ make build-bench
 ./tests/bench/run_bench.sh
 ```
 
+## Round 5 optimization summary
+
+Round 5 keeps benchmark workloads and protocols unchanged and focuses on the
+single-frame decode path plus verifying the large-encode copy floor:
+
+- **Unchecked header loads in `grpc_frame_peek`.** After the explicit slice
+  bounds check and the `len < 5` header check, both `off < str.len(buf)` and
+  `off + 5 <= str.len(buf)` are guaranteed, so the flag-byte load and the
+  big-endian message-length load now use `str.byte_at_unchecked` and
+  `str.load_u32_le_unchecked` instead of the checked primitives (which emitted
+  per-access range branches). The function still performs the same validation
+  in the same order: argument bounds, truncated header/payload, invalid flag
+  (flag error wins when both flag and length are invalid), and returns the same
+  packed `(status << 40) | (flag << 32) | msg_len` value. `grpc_frame_peek`
+  consequently declares the `alloc` effect required by the unchecked string
+  primitives. Logic tests add nonzero-offset flag/len, flag-over-truncation
+  precedence, and `UINT64_MAX` bounds-wrap cases.
+- **No change to encode paths or other workloads.** `framing_encode` and all
+  protobuf paths are untouched. `large64k_encode` / `large1m_encode` were
+  audited and measured at the host copy-bandwidth floor; see the Round 5
+  callgrind and memcpy-floor evidence below.
+
 ## Round 4 optimization summary
 
 Round 4 keeps the protocol semantics and benchmark workloads unchanged while
@@ -212,6 +234,53 @@ Round 4 before/after comparison on the angrpc native side (median ns):
 | `sumreply_decode` / `sumreply_encode` | 23.7 / 4.3 | 9.6 / 4.3 | ratios 2.53× / 2.92× |
 | `stream_100_messages` | 4781.0 | 1998.3 | ratio 1.78× |
 
+## Round 5 results (3 × 15 alternating rounds, median / min ns per operation)
+
+Command: `make build-bench && ./tests/bench/run_bench.sh` (same protocol,
+iteration counts, `taskset -c 0`, 2 GiB `ulimit -v`, 30 s per-binary timeout,
+and alternating order as Round 4). All entries including the retained
+diagnostic rows are listed.
+
+| entry | iters | libprotobuf C++ (ns) | angrpc native (ns) | angrpc baseline (ns) | C++/angrpc native | C++/angrpc baseline |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| sumreq_decode | 200000 | 35.1 / 32.1 | 17.4 / 16.0 | 17.4 / 16.2 | 2.02x | 2.01x |
+| sumreq_encode | 200000 | 14.7 / 13.1 | 6.6 / 6.2 | 6.6 / 6.2 | 2.23x | 2.22x |
+| sumreply_decode | 200000 | 26.4 / 24.5 | 10.4 / 9.8 | 10.8 / 10.1 | 2.54x | 2.45x |
+| sumreply_encode | 200000 | 13.5 / 12.0 | 4.6 / 4.3 | 4.7 / 4.2 | 2.90x | 2.86x |
+| large64k_encode | 300 | 2391.0 / 2238.6 | 2274.3 / 2169.4 | 2292.6 / 2167.6 | 1.05x | 1.04x |
+| large64k_decode | 300 | 2451.8 / 2291.1 | 125.7 / 119.0 | 130.4 / 120.6 | 19.51x | 18.80x |
+| large1m_encode | 30 | 54208.0 / 48112.1 | 51184.1 / 46042.2 | 51824.7 / 47570.7 | 1.06x | 1.05x |
+| large1m_decode | 30 | 51445.4 / 45610.4 | 162.5 / 140.8 | 169.3 / 146.5 | 316.65x | 303.81x |
+| framing_encode | 500000 | 2.3 / 2.2 | 1.8 / 1.6 | 1.8 / 1.6 | 1.31x | 1.31x |
+| framing_decode | 500000 | 0.5 / 0.5 | 1.0 / 0.9 | 1.2 / 1.1 | 0.51x | 0.44x |
+| unary_pb_frame | 100000 | 53.9 / 49.7 | - | - | - | - |
+| stream_100_messages | 1000 | 3881.7 / 3604.1 | 2242.8 / 1981.3 | 2232.2 / 2073.7 | 1.73x | 1.74x |
+| framing_stream_parse | 500000 | - | 23.9 / 22.0 | 21.3 / 19.1 | - | - |
+| unary_roundtrip | 100000 | - | 229.9 / 212.9 | 231.4 / 214.6 | - | - |
+| timeout_parse | 500000 | - | 5.3 / 4.5 | 4.4 / 4.2 | - | - |
+| status_parse | 200000 | - | 12.4 / 11.7 | 12.6 / 11.7 | - | - |
+
+Round 4 → Round 5 comparison (native median ns and C++/native ratio; the
+Round 5 absolute medians are ~7–14% higher across unchanged entries as well,
+indicating higher shared-host load, so ratios and min values are the primary
+comparison):
+
+| entry | Round 4 ns | Round 5 ns | Round 4 ratio | Round 5 ratio | Note |
+| --- | ---: | ---: | ---: | ---: | --- |
+| `sumreq_decode` | 16.1 | 17.4 | 1.96x | 2.02x | unchanged path |
+| `sumreq_encode` | 6.1 | 6.6 | 2.21x | 2.23x | unchanged path |
+| `sumreply_decode` | 9.6 | 10.4 | 2.53x | 2.54x | unchanged path |
+| `sumreply_encode` | 4.3 | 4.6 | 2.92x | 2.90x | unchanged path |
+| `large64k_encode` | 2099.5 | 2274.3 | 1.04x | 1.05x | copy-bound, see below |
+| `large64k_decode` | 116.1 | 125.7 | 19.28x | 19.51x | zero-copy span |
+| `large1m_encode` | 48104.0 | 51184.1 | 1.00x | 1.06x | copy-bound, see below |
+| `large1m_decode` | 146.3 | 162.5 | 313.54x | 316.65x | zero-copy span |
+| `framing_encode` | 1.6 | 1.8 | 1.35x | 1.31x | unchanged path |
+| `framing_decode` | 1.2 | 1.0 | 0.40x | 0.51x | unchecked header loads |
+| `stream_100_messages` | 1998.3 | 2242.8 | 1.78x | 1.73x | unchanged path |
+| `framing_stream_parse` | 21.9 | 23.9 | - | - | legacy parser retained |
+| `unary_roundtrip` | 202.3 | 229.9 | - | - | unchanged path |
+
 ## Callgrind / instruction-count evidence (Round 4)
 
 Callgrind was run with `valgrind --tool=callgrind --dump-instr=yes
@@ -253,6 +322,61 @@ Derived throughput for the large entries (median ns → GB/s):
 
 These throughput rows are in GB/s (decimal); the earlier label "MB/s" in
 Round 3 was a unit typo with the same numeric values.
+
+## Callgrind / instruction-count evidence (Round 5)
+
+Callgrind was run with `valgrind --tool=callgrind --dump-instr=yes
+--collect-jumps=yes` on the rebuilt Round 5 `build/bench_angrpc` and
+`build/bench_pb`; per-instruction Ir was summed over the hot loop address
+ranges in `main` (the same methodology as Round 4). For the large encode
+entries, small isolated drivers built from the same `bench_large` function
+(Host `300` iterations for 64 KiB and `30` for 1 MiB) were profiled to separate
+the two payload sizes.
+
+| measured loop | implementation | wall (median ns/op) | Ir/op |
+| --- | --- | ---: | ---: |
+| C++ `framing_decode` | 5-byte header read + payload byte | 0.5 | 6.0 |
+| angrpc `framing_decode` (Round 4) | `grpc_frame_peek` checked loads | 1.2 | 19.0 |
+| angrpc `framing_decode` (Round 5) | `grpc_frame_peek` unchecked header loads | 1.0 (min 0.9) | 14.5 |
+| angrpc `framing_stream_parse` | `grpc_message_frames` + event span | 23.9 | 239 (unchanged, incl. callee) |
+| angrpc `large64k_encode` | loop + `pb_encode_buffer_general` (one 5 B + one 64 KiB copy) | 2274.3 | 66,271 incl. copy; 65,551 in `__memcpy_avx_unaligned_erms` (98.9%), ~720 bookkeeping |
+| angrpc `large1m_encode` | loop + `pb_encode_buffer_general` (one 5 B + one 1 MiB copy) | 51184.1 | 91,964 incl. copy; 91,244 in `__memcpy_avx_unaligned_erms` (99.2%), ~720 bookkeeping |
+
+The Round 5 `framing_decode` loop executes 14.5 Ir/op (down from 19.0 Ir/op):
+the `grpc_frame_peek` fast path itself is 8 Ir (flag byte load, `movbe` length
+load, two validation branches, pack shift/or); the remaining 6.5 Ir/op belong
+to the benchmark's checked payload-byte checksum tap, checksum update and loop
+control. The C++ reference loop is 6.0 Ir/op because it only reads the
+big-endian length and payload byte and performs no bounds/flag/length
+validation.
+
+**Large encode copy-floor evidence.** Counts collected from the full callgrind
+run show 856 calls to glibc `__memcpy_avx_unaligned_erms` from
+`pb_encode_buffer_general` for 430 total encode calls: two warmup first calls
+take the fallback `pb_encode_into` path, and each of the other 428 flat encodes
+makes exactly two `bytes.copy_from_str` calls (the 5-byte `label` string and
+the payload `bytes` field). There is no extra payload copy, capacity growth or
+`set_len` clear in the steady-state path. A same-core (`taskset -c 0`)
+standalone copy microbenchmark (clang -O3 -march=native, aligned 64-byte
+buffers, compiler clobber barrier, 9 runs, median / min) measured:
+
+| operation | size | median / min ns | median GB/s |
+| --- | ---: | ---: | ---: |
+| `memcpy` | 64 KiB | 2134.1 / 2099.5 | 30.71 |
+| `memmove` | 64 KiB | 2145.7 / 2081.1 | 30.54 |
+| `memcpy` | 1 MiB | 49771.8 / 46595.8 | 21.07 |
+| `memmove` | 1 MiB | 48435.1 / 46621.9 | 21.65 |
+
+Round 5 `large64k_encode` is 2274.3 ns median (28.8 GB/s; min 2169.4 ns =
+30.2 GB/s), essentially at the 64 KiB `memmove` floor (2145.7 ns / 30.5 GB/s;
+C++ is 2391.0 ns / 27.4 GB/s). `large1m_encode` is 51184.1 ns (20.5 GB/s; min
+46042.2 ns = 22.8 GB/s), within ~6% of the 1 MiB `memmove` floor (48435.1 ns /
+21.7 GB/s; C++ 54208.0 ns / 19.3 GB/s). Reaching 1.2× over C++ on 64 KiB
+would require ≤1992.5 ns (≥32.9 GB/s), faster than raw `memcpy` on this host
+(30.7 GB/s); on 1 MiB it would require ≤45173 ns (≥23.2 GB/s), also above the
+raw `memmove` floor (21.7 GB/s). With only the existing `bytes.copy_from_str`
+(`llvm.memmove`) primitive, this is a physical memory-copy limit, not a
+remaining redundant copy.
 
 ## Round 3 goal assessment
 
@@ -323,6 +447,31 @@ messages and streaming; not met for `large64k_encode`, which is proven to be at
 the raw memory-copy ceiling above. **Phase 2: still not measured** (sans-IO
 library; no HTTP/2/TLS/server stack).
 
+## Round 5 goal assessment
+
+1. **Functional alignment (met).** `pb_test` remains 5225 cases with
+   `mismatches=0`; `grpc_test` remains 962 checks with 0 failures; both logic
+   suites pass, including new `grpc_frame_peek` nonzero-offset flag/length,
+   flag-over-truncation precedence, and `UINT64_MAX` bounds-wrap cases. See
+   [`COMPLIANCE.md`](COMPLIANCE.md).
+2. **Round 5 performance targets:**
+
+| entry / target | Round 5 result | Met? |
+| --- | --- | --- |
+| `framing_decode` ≤1.0 ns and ≥0.5× of C++ 0.5 ns | 1.0 ns median / 0.9 ns min, 0.51× (14.5 vs 6.0 Ir/op) | yes |
+| keep legacy streaming API and tests | `grpc_message_frames` unchanged; all grpc/logic tests pass; `framing_stream_parse` retained (23.9 ns) | yes |
+| `framing_encode` ≥1.2× | 1.31× (1.8 ns vs 2.3 ns; unchanged Round 4 path) | yes |
+| `large64k_encode` ≥1.2× | 1.05× (2274.3 ns vs 2391.0 ns) | no — proven copy-bandwidth floor (see above) |
+| small messages ≥1.8× | `sumreq_decode` 2.02×, `sumreq_encode` 2.23×, `sumreply_decode` 2.54×, `sumreply_encode` 2.90× | yes |
+| stream ≥1.3× | `stream_100_messages` 1.73× | yes |
+| large decode no regression | `large64k_decode` 19.51×, `large1m_decode` 316.65× | yes |
+| differential tests 0 mismatch / 0 fail | 5225 cases / 0 mismatches; 962 checks / 0 failures | yes |
+
+**Phase 1:** met for `framing_decode`, `framing_encode`, small messages,
+streaming and large decode; `large64k_encode` remains short of 1.2× for the
+copy-floor reason above. **Phase 2: still not measured** (sans-IO library; no
+HTTP/2/TLS/server stack).
+
 ## Bottleneck analysis (after Round 3)
 
 - **Small-message decode (2.04× / 1.79×).** The schema compiles field tag,
@@ -388,18 +537,36 @@ library; no HTTP/2/TLS/server stack).
   reflects lower host load rather than new protobuf work (all protobuf sources
   are untouched in Round 4).
 
+## Bottleneck analysis (after Round 5)
+
+- **Framing decode.** `grpc_frame_peek` now executes 8 Ir on its fast path
+  (two loads, two validation branches, pack) after explicit bounds checks;
+  the remaining loop cost in `framing_decode` is the benchmark's checked
+  payload-byte tap, checksum and loop control (14.5 Ir/op total), so the
+  ratio is 0.51× against a 6-Ir C++ reference that performs no validation.
+- **Framing encode.** Unchanged from Round 4: 1.8 ns median (min 1.6 ns),
+  1.31× against the minimal C++ reference.
+- **Large encode.** One `llvm.memmove` per large field; callgrind attributes
+  98.9–99.2% of instructions to glibc's copy routine, and wall time is at the
+  host copy-bandwidth floor for both 64 KiB and 1 MiB. No extra copy, clear,
+  capacity growth or second pass remains; the only way past the floor would be
+  a faster copy primitive than the standard library provides.
+- **Small messages / stream / other entries.** Unchanged from Round 4; ratios
+  remain stable across the shared-host load shift (small 2.02–2.90×, stream
+  1.73×).
+
 ## Known limitations and unverified items
 
 - No `anhttp2` HPACK/HTTP2 end-to-end unary benchmark; no HTTP/2 frame
   multiplexing or TLS.
 - No direct runner against HttpArena leaderboard servers; Phase 2 is unmeasured.
-- Both the round 3 and round 4 3 × 15 runs were collected on a shared host with
-  background load; absolute medians vary across runs, so ratio columns and min
-  values are more stable. The docs record the observed runs verbatim rather
-  than smoothing them.
+- The round 3, round 4 and round 5 3 × 15 runs were collected on a shared
+  host with background load; absolute medians vary across runs, so ratio
+  columns and min values are more stable. The docs record the observed runs
+  verbatim rather than smoothing them.
 - `libprotobuf` timings use `-O3 -march=native` with clang++ 18; angrpc uses the
   AnLang toolchain's `-O3` wrapper (`ANLANG_CLANG=scripts/clang_o3.sh`).
-- Round 3 did not record callgrind numbers in this document; Round 4 includes
-  the callgrind/Ir table above (full-bench instruction attribution plus
-  isolated C++ reference loops) alongside the wall-clock median/min from the
-  alternating harness.
+- Round 3 did not record callgrind numbers in this document; Rounds 4 and 5
+  include callgrind/Ir tables above (full-bench instruction attribution plus
+  isolated C++ reference loops and isolated large-encode drivers) alongside
+  the wall-clock median/min from the alternating harness.

@@ -165,24 +165,24 @@ build/angrpc timeout      100m
 环境：Linux x86_64（`Intel Core Ultra 5 125H`），`taskset -c 0`，`clang++ -O3 -march=native`（libprotobuf 3.21.12 C++）对比 `anlangc --cpu native` / `--cpu baseline`（`ANLANG_CLANG=scripts/clang_o3.sh`），3 × 15 轮交替 = 每个工具/条目 45 个样本，**中位数 / 最小值 ns 每次操作**。完整口径与瓶颈分析见 [`docs/BENCHMARKS.md`](docs/BENCHMARKS.md)。
 
 <!-- BENCH_TABLE_START -->
-| entry | iters | libprotobuf C++ (ns) | angrpc native (ns) | angrpc baseline (ns) | C++ / native | C++ / baseline |
+| entry | iters | libprotobuf C++ (ns) | angrpc native (ns) | angrpc baseline (ns) | C++/angrpc native | C++/angrpc baseline |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| sumreq_decode | 200000 | 31.5 / 30.0 | 16.1 / 15.2 | 16.0 / 15.6 | 1.96x | 1.97x |
-| sumreq_encode | 200000 | 13.4 / 12.9 | 6.1 / 5.9 | 6.1 / 5.9 | 2.21x | 2.19x |
-| sumreply_decode | 200000 | 24.2 / 22.6 | 9.6 / 9.2 | 9.8 / 9.5 | 2.53x | 2.46x |
-| sumreply_encode | 200000 | 12.5 / 11.8 | 4.3 / 4.0 | 4.3 / 4.1 | 2.92x | 2.87x |
-| large64k_encode | 300 | 2181.9 / 2141.4 | 2099.5 / 2068.6 | 2100.8 / 2069.1 | 1.04x | 1.04x |
-| large64k_decode | 300 | 2238.1 / 2192.1 | 116.1 / 112.7 | 119.7 / 116.7 | 19.28x | 18.71x |
-| large1m_encode | 30 | 47929.5 / 43964.4 | 48104.0 / 43654.7 | 47925.7 / 45385.0 | 1.00x | 1.00x |
-| large1m_decode | 30 | 45860.1 / 42715.9 | 146.3 / 130.3 | 150.0 / 127.9 | 313.54x | 305.73x |
-| framing_encode | 500000 | 2.1 / 2.1 | 1.6 / 1.6 | 1.6 / 1.6 | 1.35x | 1.33x |
-| framing_decode | 500000 | 0.5 / 0.5 | 1.2 / 1.2 | 1.3 / 1.3 | 0.40x | 0.37x |
-| unary_pb_frame | 100000 | 49.3 / 47.4 | - | - | - | - |
-| stream_100_messages | 1000 | 3562.7 / 3452.4 | 1998.3 / 1900.9 | 2041.3 / 1976.4 | 1.78x | 1.75x |
-| framing_stream_parse | 500000 | - | 21.9 / 21.0 | 19.8 / 19.1 | - | - |
-| unary_roundtrip | 100000 | - | 202.3 / 199.1 | 208.6 / 204.1 | - | - |
-| timeout_parse | 500000 | - | 4.1 / 4.0 | 4.1 / 4.0 | - | - |
-| status_parse | 200000 | - | 11.7 / 11.2 | 11.6 / 11.1 | - | - |
+| sumreq_decode | 200000 | 35.1 / 32.1 | 17.4 / 16.0 | 17.4 / 16.2 | 2.02x | 2.01x |
+| sumreq_encode | 200000 | 14.7 / 13.1 | 6.6 / 6.2 | 6.6 / 6.2 | 2.23x | 2.22x |
+| sumreply_decode | 200000 | 26.4 / 24.5 | 10.4 / 9.8 | 10.8 / 10.1 | 2.54x | 2.45x |
+| sumreply_encode | 200000 | 13.5 / 12.0 | 4.6 / 4.3 | 4.7 / 4.2 | 2.90x | 2.86x |
+| large64k_encode | 300 | 2391.0 / 2238.6 | 2274.3 / 2169.4 | 2292.6 / 2167.6 | 1.05x | 1.04x |
+| large64k_decode | 300 | 2451.8 / 2291.1 | 125.7 / 119.0 | 130.4 / 120.6 | 19.51x | 18.80x |
+| large1m_encode | 30 | 54208.0 / 48112.1 | 51184.1 / 46042.2 | 51824.7 / 47570.7 | 1.06x | 1.05x |
+| large1m_decode | 30 | 51445.4 / 45610.4 | 162.5 / 140.8 | 169.3 / 146.5 | 316.65x | 303.81x |
+| framing_encode | 500000 | 2.3 / 2.2 | 1.8 / 1.6 | 1.8 / 1.6 | 1.31x | 1.31x |
+| framing_decode | 500000 | 0.5 / 0.5 | 1.0 / 0.9 | 1.2 / 1.1 | 0.51x | 0.44x |
+| unary_pb_frame | 100000 | 53.9 / 49.7 | - | - | - | - |
+| stream_100_messages | 1000 | 3881.7 / 3604.1 | 2242.8 / 1981.3 | 2232.2 / 2073.7 | 1.73x | 1.74x |
+| framing_stream_parse | 500000 | - | 23.9 / 22.0 | 21.3 / 19.1 | - | - |
+| unary_roundtrip | 100000 | - | 229.9 / 212.9 | 231.4 / 214.6 | - | - |
+| timeout_parse | 500000 | - | 5.3 / 4.5 | 4.4 / 4.2 | - | - |
+| status_parse | 200000 | - | 12.4 / 11.7 | 12.6 / 11.7 | - | - |
 <!-- BENCH_TABLE_END -->
 
 解读：
@@ -191,7 +191,7 @@ build/angrpc timeout      100m
 - `framing_encode` 将 angrpc 小帧编码快路径（`grpc_frame_encode_to_buffer`，两次 `store_u32_le` 写入）与极简的 5 字节头 + `memcpy` C++ 参考实现比较（不是 libprotobuf API）。
 - `framing_decode` 将无状态单帧 `grpc_frame_peek`（边界/标志/长度校验、打包返回、不分配事件记录）与同样的极简 5 字节头读取比较。`framing_stream_parse`（仅 angrpc）保留原 `grpc_message_frames` + 事件访问负载，用于前后对照。
 - `unary_pb_frame`（C++）只做成帧 + protobuf 解析/序列化；`unary_roundtrip`（angrpc）还包含请求头校验、帧事件生成、状态 trailers 解析，两行并不等价。
-- **第四轮性能：**小消息解码/编码达到 libprotobuf C++ 的 1.96–2.92×（`sumreq_decode` 1.96×、`sumreq_encode` 2.21×、`sumreply_decode` 2.53×、`sumreply_encode` 2.92×），100 消息流 1.78×。`framing_encode` 通过把 append/store/truncate 改为两次直接 `store_u32_le` 写入提升到 1.35×（1.6 ns 对 2.1 ns）。`framing_decode` 使用 `grpc_frame_peek` 为 1.2 ns（19 Ir/iter），对比 C++ 5 字节头读取 0.5 ns（6 Ir/iter，0.40×）；原流式解析 + 事件 span 路径单独报告为 `framing_stream_parse`（21.9 ns，239 Ir/iter）。大载荷编码仍受 `memcpy` 带宽限制：`large64k_encode` 1.04×、`large1m_encode` 1.00×，双方约 30 GB/s（64 KiB）与 22 GB/s（1 MiB），与裸 64 KiB `memcpy` 的 30.7 GB/s 一致。**第二阶段**（超过 HttpArena gRPC 榜首 30%）**未测**；榜首服务器包含完整 HTTP/2/TLS/网络栈，超出本 sans-IO 仓库范围。callgrind/Ir 证据与完整口径详见 [`docs/BENCHMARKS.md`](docs/BENCHMARKS.md)。
+- **第五轮性能：**小消息解码/编码保持 libprotobuf C++ 的 2.02–2.90×（`sumreq_decode` 2.02×、`sumreq_encode` 2.23×、`sumreply_decode` 2.54×、`sumreply_encode` 2.90×），100 消息流 1.73×，`framing_encode` 1.31×（1.8 ns 对 2.3 ns）。`framing_decode` 的 `grpc_frame_peek` 降到中位 1.0 ns / 最小 0.9 ns（14.5 Ir/op 对 C++ 6.0 Ir/op，0.51×）：在显式边界/头部检查后改用 `str.byte_at_unchecked` 与 `str.load_u32_le_unchecked`，并保持 flag 优先的错误判定顺序；原流式解析 + 事件 span 路径单独报告为 `framing_stream_parse`（23.9 ns）。大载荷编码仍受复制带宽限制（`large64k_encode` 1.05×、`large1m_encode` 1.06×）：稳态每条消息仅一次 5 字节 label 复制与一次 payload 复制，98.9–99.2% 指令位于 glibc 复制例程，耗时与同核裸 `memcpy`/`memmove` 地板一致（64 KiB 约 30.7 GB/s，1 MiB 约 21.7 GB/s）。**第二阶段**（超过 HttpArena gRPC 榜首 30%）**未测**；榜首服务器包含完整 HTTP/2/TLS/网络栈，超出本 sans-IO 仓库范围。callgrind/Ir 证据与完整口径详见 [`docs/BENCHMARKS.md`](docs/BENCHMARKS.md)。
 
 ## 文档
 
@@ -201,7 +201,7 @@ build/angrpc timeout      100m
 
 ## 状态
 
-Pre-1.0，活跃开发中。protobuf 编解码、schema 加载、gRPC 成帧/状态/元数据/调用状态机及对拍套件已在 Linux x86_64 与固定 AnLang 工具链快照下通过。已知限制：protobuf C++/Python oracle 与 `protoc` 为外部开发依赖；未包含可选的 `anhttp2` HPACK/HTTP2 端到端 unary 基准集成；完整 HTTP/2、TLS 与服务器传输不在范围内；小消息与流式性能目标基本达成；大载荷编码受内存复制带宽限制；framing 解码已有无状态的 1.2 ns `grpc_frame_peek` 路径（为极简头读取参考的 0.40×），并保留完整流式解析器。
+Pre-1.0，活跃开发中。protobuf 编解码、schema 加载、gRPC 成帧/状态/元数据/调用状态机及对拍套件已在 Linux x86_64 与固定 AnLang 工具链快照下通过。已知限制：protobuf C++/Python oracle 与 `protoc` 为外部开发依赖；未包含可选的 `anhttp2` HPACK/HTTP2 端到端 unary 基准集成；完整 HTTP/2、TLS 与服务器传输不在范围内；小消息与流式性能目标基本达成；大载荷编码受内存复制带宽限制；framing 解码有无状态的 1.0 ns `grpc_frame_peek` 路径（为极简头读取参考的 0.51×，14.5 Ir/op），并保留完整流式解析器。
 
 ## 许可
 

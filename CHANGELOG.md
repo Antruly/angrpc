@@ -34,6 +34,14 @@ Entries are generated from conventional commit subjects.
 
 ### Changed
 
+- Performance (Round 5): `grpc_frame_peek` uses unchecked string loads after
+  its explicit bounds/header checks, reducing the benchmark to 14.5 Ir/op and
+  1.0 ns median (0.51x of the 6-Ir C++ header-read reference) while keeping
+  flag-first error precedence and adding offset/precedence/wrap tests; legacy
+  `grpc_message_frames` unchanged. Small-message, streaming, and
+  `framing_encode` ratios retained; `large64k_encode`/`large1m_encode`
+  verified single-copy at the host memcpy floor (98.9-99.2% of Ir in glibc
+  copy), with Round 5 tables and copy-floor evidence in `docs/BENCHMARKS.md`.
 - Performance (Round 4): `grpc_frame_encode_to_buffer` writes exact 7-byte
   small frames with two `store_u32_le` calls (1.35x vs C++ minimal
   reference); `grpc_frame_peek` provides a 19 Ir/op, 1.2 ns stateless
