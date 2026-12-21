@@ -2402,9 +2402,27 @@
                         (if (ne fpin (const u64 0))
                           (do
                             (let foff (cast wrap u64 (vec.get_u32 h (add frb (const u64 7)) (const u32 0))))
-                            (let fcok (bytes.copy_from_str hb fpos (str.pinned (cast wrap i64 fpin))
-                                                            foff (add foff (cast wrap u64 flen))))
-                            (drop fcok))
+                            (let fsrc (str.pinned (cast wrap i64 fpin)))
+                            (if (le flen (const u32 8))
+                              (do
+                                (let fw (const u64 0))
+                                (let fk (const u64 0))
+                                (let fl (cast wrap u64 flen))
+                                (while (lt fk fl) (do
+                                  (let fb (cast wrap u64 (str.byte_at_unchecked fsrc (add foff fk))))
+                                  (set fw (bor fw (shl fb (mul fk (const u64 8)))))
+                                  (set fk (add fk (const u64 1)))))
+                                (if (le (add fpos (const u64 8)) (bytes.len hb))
+                                  (do
+                                    (let fsok (bytes.store_u64_le_unchecked hb fpos fw))
+                                    (drop fsok))
+                                  (do
+                                    (let fsbk (bytes.copy_from_str_unchecked hb fpos fsrc foff fl))
+                                    (drop fsbk))))
+                              (do
+                                (let fcl (cast wrap u64 flen))
+                                (let fcok (bytes.copy_from_str_unchecked hb fpos fsrc foff fcl))
+                                (drop fcok))))
                           (do)))
                       (do))
                     (set fpos (add fpos (cast wrap u64 flen))))
