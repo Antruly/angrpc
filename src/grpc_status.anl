@@ -134,11 +134,13 @@
     (ret string)
     (effects alloc)
     (let n (str.len msg))
+    (if (eq (str.find msg "%" (const u64 0)) (const u64 18446744073709551615))
+      (do (return msg)) (do))
     (let hb (bytes.new (add n (const u64 4))))
     (let i (const u64 0))
     (while (lt i n) (do
       (let c (cast wrap u8 (str.byte_at_unchecked msg i)))
-      (if (and (eq c (const u8 37)) (le (add i (const u64 2)) (sub n (const u64 1))))
+      (if (and (eq c (const u8 37)) (gt (sub n i) (const u64 2)))
         (do
           (let hi (call gs_hex_val (cast wrap u8 (str.byte_at_unchecked msg (add i (const u64 1))))))
           (let lo (call gs_hex_val (cast wrap u8 (str.byte_at_unchecked msg (add i (const u64 2))))))
@@ -372,6 +374,107 @@
       (set i (add i (const u64 1)))))
     (if (not ok) (do (return (const i64 -1))) (do))
     (return (cast wrap i64 val)))
+
+  (type struct gs_message_only
+    (field message string)
+    (field has bool))
+
+  (fn grpc_status_message_only
+    (doc "First grpc-message value (unescaped) and presence, without parsing other fields.")
+    (params (meta string))
+    (ret gs_message_only)
+    (effects alloc)
+    (let pos (const u64 0))
+    (let n (str.len meta))
+    (while (lt pos n) (do
+      (let e (call grpc_meta_next meta pos))
+      (if (not (get e ok))
+        (do (return (make gs_message_only (field message "") (field has (const bool false)))))
+        (do))
+      (let nl (get e name_len))
+      (if (eq nl (const u64 12))
+        (do
+          (let nm (str.slice meta (get e name_off) nl))
+          (if (call gs_streq nm "grpc-message")
+            (do
+              (let vl (str.slice meta (get e val_off) (get e val_len)))
+              (return (make gs_message_only
+                        (field message (call grpc_message_unescape vl))
+                        (field has (const bool true)))))
+            (do)))
+        (do))
+      (set pos (get e next))))
+    (return (make gs_message_only (field message "") (field has (const bool false)))))
+
+  (type struct gs_details_only
+    (field details string)
+    (field has bool))
+
+  (fn grpc_status_details_only
+    (doc "Decoded grpc-status-details-bin bytes and presence, without parsing other fields.")
+    (params (meta string))
+    (ret gs_details_only)
+    (effects alloc)
+    (let pos (const u64 0))
+    (let n (str.len meta))
+    (while (lt pos n) (do
+      (let e (call grpc_meta_next meta pos))
+      (if (not (get e ok))
+        (do (return (make gs_details_only (field details "") (field has (const bool false)))))
+        (do))
+      (let nl (get e name_len))
+      (if (eq nl (const u64 23))
+        (do
+          (let nm (str.slice meta (get e name_off) nl))
+          (if (call gs_streq nm "grpc-status-details-bin")
+            (do
+              (let vl (str.slice meta (get e val_off) (get e val_len)))
+              (if (call grpc_meta_bin_valid vl)
+                (do (return (make gs_details_only
+                              (field details (call grpc_meta_bin_decode vl))
+                              (field has (const bool true)))))
+                (do (return (make gs_details_only
+                              (field details "")
+                              (field has (const bool true)))))))
+            (do)))
+        (do))
+      (set pos (get e next))))
+    (return (make gs_details_only (field details "") (field has (const bool false)))))
+
+  (fn grpc_status_details_info_only
+    (doc "Parse google.rpc.Status from the first grpc-status-details-bin field only.")
+    (params (meta string))
+    (ret grpc_details_info)
+    (effects alloc)
+    (let pos (const u64 0))
+    (let n (str.len meta))
+    (while (lt pos n) (do
+      (let e (call grpc_meta_next meta pos))
+      (if (not (get e ok))
+        (do (return (make grpc_details_info (field ok (const bool false))
+                          (field has_code (const bool false)) (field code (const i64 0))
+                          (field message "") (field has_message (const bool false)))))
+        (do))
+      (let nl (get e name_len))
+      (if (eq nl (const u64 23))
+        (do
+          (let nm (str.slice meta (get e name_off) nl))
+          (if (call gs_streq nm "grpc-status-details-bin")
+            (do
+              (let vl (str.slice meta (get e val_off) (get e val_len)))
+              (if (call grpc_meta_bin_valid vl)
+                (do
+                  (let det (call grpc_meta_bin_decode vl))
+                  (return (call grpc_rpc_status_parse det)))
+                (do (return (make grpc_details_info (field ok (const bool false))
+                                (field has_code (const bool false)) (field code (const i64 0))
+                                (field message "") (field has_message (const bool false)))))))
+            (do)))
+        (do))
+      (set pos (get e next))))
+    (return (make grpc_details_info (field ok (const bool false))
+              (field has_code (const bool false)) (field code (const i64 0))
+              (field message "") (field has_message (const bool false)))))
 
   (fn grpc_status_default
     (params)

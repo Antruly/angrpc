@@ -34,7 +34,10 @@
   (import "grpc_status.anl"
     (only grpc_status_resolve grpc_status_parse grpc_timeout_parse
           grpc_timeout_format grpc_message_escape grpc_message_unescape
-          grpc_http_status_to_code grpc_status_result))
+          grpc_http_status_to_code grpc_status_result
+          grpc_status_message_only grpc_status_details_only
+          grpc_status_details_info_only gs_message_only gs_details_only
+          grpc_details_info))
   (import "grpc_headers.anl"
     (only grpc_request_headers_validate grpc_response_headers_validate))
   (import "grpc_frame.anl" (only grpc_frame_encode_compressed))
@@ -138,12 +141,35 @@
         (return (const unit)))
       (do))
     (let i (const u64 0))
-    (while (le (add i (const u64 256)) n) (do
+    ;; Align the destination to 32 bytes first so the vector loop stores
+    ;; aligned cache lines; unaligned stores cost noticeably more bandwidth
+    ;; for 64 KiB / 1 MiB frame copies.
+    (if (ge n (const u64 64))
+      (do
+        (let daddr (ptr.to_u64 (ptr.offset dst (cast wrap i64 doff))))
+        (let mis (band daddr (const u64 31)))
+        (if (ne mis (const u64 0))
+          (do
+            (let head (sub (const u64 32) mis))
+            (while (lt i head) (do
+              (let bh (call raw_byte src (add soff i)))
+              (call raw_set dst (add doff i) bh)
+              (set i (add i (const u64 1))))))
+          (do)))
+      (do))
+    (while (le (add i (const u64 1024)) n) (do
       (let k (const u64 0))
-      (while (lt k (const u64 256)) (do
+      (while (lt k (const u64 1024)) (do
         (let b (call raw_byte src (add soff (add i k))))
         (call raw_set dst (add doff (add i k)) b)
         (set k (add k (const u64 1)))))
+      (set i (add i (const u64 1024)))))
+    (while (le (add i (const u64 256)) n) (do
+      (let k2 (const u64 0))
+      (while (lt k2 (const u64 256)) (do
+        (let b3 (call raw_byte src (add soff (add i k2))))
+        (call raw_set dst (add doff (add i k2)) b3)
+        (set k2 (add k2 (const u64 1)))))
       (set i (add i (const u64 256)))))
     (while (lt i n) (do
       (let b2 (call raw_byte src (add soff i)))
@@ -340,15 +366,22 @@
     (if (ne pr (call rc_ok)) (do (return pr)) (do))
     (if (and (not (ptr.is_null out)) (gt n (const u64 0)))
       (do
-        (let hb (bytes.new n))
-        (if (gt hb (const i64 0))
+        (if (le n (const u64 48))
           (do
-            (let aok (bytes.append_str hb s))
-            (drop aok)
-            (let cok (bytes.copy_to_raw hb (const u64 0) out n))
-            (drop cok)
-            (bytes.free hb))
-          (do)))
+            (let i (const u64 0))
+            (while (lt i n) (do
+              (call raw_set out i (cast wrap u64 (str.byte_at_unchecked s i)))
+              (set i (add i (const u64 1))))))
+          (do
+            (let hb (bytes.new n))
+            (if (gt hb (const i64 0))
+              (do
+                (let aok (bytes.append_str hb s))
+                (drop aok)
+                (let cok (bytes.copy_to_raw hb (const u64 0) out n))
+                (drop cok)
+                (bytes.free hb))
+              (do)))))
       (do))
     (return (call out_finish out cap n out_len)))
 
@@ -2036,22 +2069,21 @@
     (if (or (gt name_len (call max_input_len))
             (gt value_len (call max_input_len)))
       (do (return (call rc_invalid_argument))) (do))
-    (let nb (bytes.new_from_raw name name_len))
-    (if (le nb (const i64 0))
-      (do (return (call rc_no_memory))) (do))
-    (let vb (bytes.new_from_raw value value_len))
-    (if (le vb (const i64 0))
+    (call w_put_u32_le h (cast wrap u32 name_len))
+    (if (gt name_len (const u64 0))
       (do
-        (bytes.free nb)
-        (return (call rc_no_memory)))
+        (let aokn (bytes.append_raw h name name_len))
+        (if (not aokn)
+          (do (return (call rc_no_memory))) (do)))
       (do))
-    (let ns (bytes.as_string nb (const u64 0) name_len))
-    (let vs (bytes.as_string vb (const u64 0) value_len))
-    (let ok (call grpc_meta_add h ns vs))
-    (bytes.free nb)
-    (bytes.free vb)
-    (if ok (do (return (call rc_ok))) (do))
-    (return (call rc_no_memory)))
+    (call w_put_u32_le h (cast wrap u32 value_len))
+    (if (gt value_len (const u64 0))
+      (do
+        (let aokv (bytes.append_raw h value value_len))
+        (if (not aokv)
+          (do (return (call rc_no_memory))) (do)))
+      (do))
+    (return (call rc_ok)))
 
   (fn angrpc_meta_serialize
     (doc "Copy the flattened metadata bytes of a builder handle into a caller buffer.")
@@ -2067,8 +2099,15 @@
       (do (return (call rc_invalid_argument))) (do))
     (if (and (ptr.is_null out) (gt cap (const u64 0)))
       (do (return (call rc_invalid_argument))) (do))
-    (let s (call grpc_meta_to_string h))
-    (return (call copy_str_to_out s out cap out_len)))
+    (let n (bytes.len h))
+    (let pr (call out_prepare out cap n out_len))
+    (if (ne pr (call rc_ok)) (do (return pr)) (do))
+    (if (and (not (ptr.is_null out)) (gt n (const u64 0)))
+      (do
+        (let cok (bytes.copy_to_raw h (const u64 0) out n))
+        (drop cok))
+      (do))
+    (return (call out_finish out cap n out_len)))
 
   (fn angrpc_meta_validate
     (doc "Validate custom metadata in a builder handle; returns grpc_err_* (0 valid).")
@@ -2821,9 +2860,9 @@
       (do (return (call rc_invalid_argument))) (do))
     (if (gt meta_len (call max_input_len)) (do (return (call rc_invalid_argument))) (do))
     (let ms (call raw_to_string meta meta_len))
-    (let r (call grpc_status_parse ms))
+    (let r (call grpc_status_message_only ms))
     (let msg (get r message))
-    (let has (get r has_message))
+    (let has (get r has))
     (drop r)
     (if (not (ptr.is_null out_has)) (do (ptr.store out_has has)) (do))
     (return (call copy_str_to_out_fast msg out cap out_len)))
@@ -2843,9 +2882,9 @@
       (do (return (call rc_invalid_argument))) (do))
     (if (gt meta_len (call max_input_len)) (do (return (call rc_invalid_argument))) (do))
     (let ms (call raw_to_string meta meta_len))
-    (let r (call grpc_status_parse ms))
+    (let r (call grpc_status_details_only ms))
     (let det (get r details))
-    (let has (get r has_details))
+    (let has (get r has))
     (drop r)
     (if (not (ptr.is_null out_has)) (do (ptr.store out_has has)) (do))
     (return (call copy_str_to_out_fast det out cap out_len)))
@@ -2865,9 +2904,9 @@
       (do (return (call rc_invalid_argument))) (do))
     (if (gt meta_len (call max_input_len)) (do (return (call rc_invalid_argument))) (do))
     (let ms (call raw_to_string meta meta_len))
-    (let r (call grpc_status_parse ms))
-    (let dm (get r details_message))
-    (let hdm (get r has_details_message))
+    (let r (call grpc_status_details_info_only ms))
+    (let dm (get r message))
+    (let hdm (get r has_message))
     (drop r)
     (if (not (ptr.is_null out_has)) (do (ptr.store out_has hdm)) (do))
     (return (call copy_str_to_out_fast dm out cap out_len)))
@@ -2885,9 +2924,9 @@
       (do (return (call rc_invalid_argument))) (do))
     (if (gt meta_len (call max_input_len)) (do (return (call rc_invalid_argument))) (do))
     (let ms (call raw_to_string meta meta_len))
-    (let r (call grpc_status_parse ms))
-    (let dc (get r details_code))
-    (let hdc (get r has_details_code))
+    (let r (call grpc_status_details_info_only ms))
+    (let dc (get r code))
+    (let hdc (get r has_code))
     (drop r)
     (if (not (ptr.is_null out_code)) (do (ptr.store out_code dc)) (do))
     (if (not (ptr.is_null out_has)) (do (ptr.store out_has hdc)) (do))
@@ -3127,6 +3166,35 @@
     (if (gt msg_len (call max_input_len)) (do (return (call rc_invalid_argument))) (do))
     (let probe (call grpc_call_send_probe h encoding))
     (if (ne probe (call rc_ok)) (do (return probe)) (do))
+    (if (eq encoding (const u32 0))
+      (do
+        ;; Identity frames go straight from the caller message to the caller
+        ;; output buffer: header in place, one payload copy, no intermediate
+        ;; allocation or string materialisation.
+        (if (gt msg_len (call frame_len_max))
+          (do (return (call rc_invalid))) (do))
+        (let need (add msg_len (const u64 5)))
+        (let pr (call out_prepare out cap need out_len))
+        (if (ne pr (call rc_ok)) (do (return pr)) (do))
+        (call raw_set out (const u64 0) (const u64 0))
+        (call raw_store_u32_le out (const u64 1)
+              (bor (shl (band msg_len (const u64 255)) (const u64 24))
+                   (bor (shl (band (shr msg_len (const u64 8)) (const u64 255)) (const u64 16))
+                        (bor (shl (band (shr msg_len (const u64 16)) (const u64 255)) (const u64 8))
+                             (band (shr msg_len (const u64 24)) (const u64 255))))))
+        (if (gt msg_len (const u64 0))
+          (do
+            (if (ge msg_len (const u64 16))
+              (do (call raw_copy_big out (const u64 5) msg (const u64 0) msg_len))
+              (do (call raw_copy out (const u64 5) msg (const u64 0) msg_len))))
+          (do))
+        (if (gt cap need)
+          (do (call raw_set out need (const u64 0))) (do))
+        (ptr.store out_len need)
+        (let commit0 (call grpc_call_send_commit h))
+        (if (ne commit0 (call rc_ok)) (do (return commit0)) (do))
+        (return (call rc_ok)))
+      (do))
     (let s (call raw_to_string msg msg_len))
     (let framed (call grpc_frame_encode_compressed s encoding))
     (if (eq (str.len framed) (const u64 0))
