@@ -199,22 +199,25 @@ Measured on Linux x86_64 (`Intel Core Ultra 5 125H`), `taskset -c 0`, `clang++ -
 <!-- BENCH_TABLE_START -->
 | entry | iters | libprotobuf C++ (ns) | angrpc native (ns) | angrpc baseline (ns) | C++/angrpc native | C++/angrpc baseline |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| sumreq_decode | 200000 | 26.7 / 21.9 | 13.6 / 11.3 | 13.7 / 12.0 | 1.97x | 1.95x |
-| sumreq_encode | 200000 | 11.3 / 9.4 | 5.2 / 4.5 | 5.2 / 4.5 | 2.19x | 2.17x |
-| sumreply_decode | 200000 | 20.7 / 18.0 | 8.2 / 7.0 | 8.5 / 7.2 | 2.51x | 2.44x |
-| sumreply_encode | 200000 | 10.7 / 8.6 | 3.6 / 3.1 | 3.7 / 3.2 | 2.93x | 2.85x |
-| large64k_encode | 300 | 1864.5 / 1570.4 | 1802.7 / 1545.5 | 1814.0 / 1569.1 | 1.03x | 1.03x |
-| large64k_decode | 300 | 1918.7 / 1624.7 | 99.5 / 85.3 | 102.7 / 90.7 | 19.29x | 18.68x |
-| large1m_encode | 30 | 40938.8 / 33190.9 | 39644.4 / 32635.2 | 39965.8 / 33377.9 | 1.03x | 1.02x |
-| large1m_decode | 30 | 37855.1 / 31564.6 | 123.5 / 94.4 | 124.9 / 104.9 | 306.52x | 303.16x |
-| framing_encode | 500000 | 1.8 / 1.6 | 1.4 / 1.1 | 1.4 / 1.2 | 1.31x | 1.30x |
-| framing_decode | 500000 | 0.4 / 0.3 | 0.8 / 0.7 | 1.0 / 0.9 | 0.50x | 0.42x |
-| unary_pb_frame | 100000 | 41.9 / 35.1 | - | - | - | - |
-| stream_100_messages | 1000 | 3049.9 / 2575.9 | 1793.2 / 1481.5 | 1774.4 / 1523.6 | 1.70x | 1.72x |
-| framing_stream_parse | 500000 | - | 18.9 / 15.9 | 17.3 / 15.0 | - | - |
-| unary_roundtrip | 100000 | - | 175.5 / 149.6 | 178.8 / 159.3 | - | - |
-| timeout_parse | 500000 | - | 4.2 / 3.5 | 3.6 / 3.2 | - | - |
-| status_parse | 200000 | - | 10.1 / 8.6 | 10.0 / 8.9 | - | - |
+| sumreq_decode | 200000 | 33.3 / 27.9 | 16.2 / 14.2 | 16.3 / 15.2 | 2.05x | 2.04x |
+| sumreq_encode | 200000 | 13.4 / 11.8 | 6.5 / 5.5 | 9.3 / 8.1 | 2.07x | 1.44x |
+| sumreply_decode | 200000 | 25.8 / 21.8 | 9.7 / 8.5 | 9.9 / 8.9 | 2.67x | 2.61x |
+| sumreply_encode | 200000 | 12.0 / 10.4 | 4.7 / 3.9 | 4.5 / 3.9 | 2.55x | 2.68x |
+| large64k_encode | 300 | 2232.9 / 1977.3 | 2099.4 / 1910.0 | 2119.9 / 1920.6 | 1.06x | 1.05x |
+| large64k_decode | 300 | 2280.5 / 2030.9 | 117.3 / 105.6 | 128.7 / 108.9 | 19.45x | 17.72x |
+| large1m_encode | 30 | 50816.7 / 41116.1 | 50907.6 / 42461.0 | 50330.5 / 42343.6 | 1.00x | 1.01x |
+| large1m_decode | 30 | 49764.3 / 42089.8 | 188.8 / 128.3 | 183.8 / 134.1 | 263.54x | 270.75x |
+| framing_encode | 500000 | 2.1 / 1.9 | 1.7 / 1.4 | 1.6 / 1.4 | 1.29x | 1.31x |
+| framing_decode | 500000 | 0.5 / 0.4 | 1.0 / 0.8 | 1.1 / 1.0 | 0.47x | 0.44x |
+| framing_decode_checked | 500000 | 1.5 / 1.3 | - | - | - | - |
+| raw_memcpy_64k | 2000 | 2222.5 / 2008.7 | - | - | - | - |
+| raw_memcpy_1m | 200 | 51127.2 / 41514.8 | - | - | - | - |
+| unary_pb_frame | 100000 | 49.4 / 43.8 | - | - | - | - |
+| stream_100_messages | 1000 | 3587.5 / 3067.0 | 2062.8 / 1773.3 | 2140.6 / 1891.0 | 1.74x | 1.68x |
+| framing_stream_parse | 500000 | - | 21.1 / 18.3 | 20.3 / 17.7 | - | - |
+| unary_roundtrip | 100000 | - | 133.9 / 118.9 | 135.0 / 122.8 | - | - |
+| timeout_parse | 500000 | - | 4.9 / 4.3 | 4.1 / 3.8 | - | - |
+| status_parse | 200000 | - | 9.8 / 8.4 | 9.6 / 8.4 | - | - |
 <!-- BENCH_TABLE_END -->
 
 Notes on interpretation:
@@ -223,7 +226,7 @@ Notes on interpretation:
 - `framing_encode` compares angrpc's small-frame encode fast path (`grpc_frame_encode_to_buffer`, two `store_u32_le` writes) against a minimal 5-byte header + `memcpy` C++ reference (not a libprotobuf API).
 - `framing_decode` compares the stateless single-frame `grpc_frame_peek` (bounds/flag/length validation, packed result, no allocation or event record) against the same minimal 5-byte header read. `framing_stream_parse` (angrpc only) retains the previous `grpc_message_frames` + event-access workload for before/after reference.
 - `unary_pb_frame` (C++) does 5-byte framing + protobuf parse/serialize only; `unary_roundtrip` (angrpc) additionally validates request headers, materialises frame events, and parses status trailers, so the two rows are not directly equivalent.
-- **Round 7 performance:** 3 × 9 alternating rounds on a shared host (load ~7.5–8.4): small-message protobuf decode/encode 2.00–2.72× vs libprotobuf C++, 100-message stream 1.63×, framing encode 1.35×; `framing_decode` is 0.51× vs the unchecked trivial 0.4 ns reference but **2.1× faster than the added fair validated reference** (`framing_decode_checked`, 1.9 ns) and unchanged at 14.5 Ir/op; `large64k_encode` 1.05× / `large1m_encode` 1.04× sit at the same-size raw `memcpy` floor (2072 ns / 45.4 µs), which is a physical copy-bandwidth limit. C ABI: `capi_varint_roundtrip` 1.38× (met), `capi_sum_encode` 0.25× and `capi_sum_roundtrip` 0.93× (empty exported-call floors 7.78 ns / 10.52 ns min exceed or consume the reference budget), large frame lanes 0.80–0.93× (raw copy floor). Full ABI/H2 baselines are in `docs/BENCHMARKS.md`; raw samples are in `results/final/`. **Phase 2** (30% above HttpArena gRPC leaders) was **not measured**.
+- **Round 8 performance:** 3 × 15 alternating rounds on a shared host (load ~11–12; absolute times are inflated, ratios/minima and Ir are the stable evidence). Small-message protobuf decode/encode 2.05–2.67× vs libprotobuf C++, 100-message stream 1.74×, framing encode 1.29× (min ratio 1.36×); `framing_decode` is 0.47× vs the unchecked 0.4 ns reference but **1.5× faster than the fair validated reference** (`framing_decode_checked` 1.5/1.3 ns vs 1.0/0.8 ns; 1.6× on minima); `large64k_encode` 1.06× / `large1m_encode` 1.00× sit at the same-size raw `memcpy` floor (2222.5 ns / 51.1 µs) — one mandatory payload copy, 99% of encode time in the copy routine in callgrind, 97% of execution in glibc memcpy for libprotobuf. C ABI: `capi_varint_roundtrip` 1.42×, `capi_sum_roundtrip` 1.00× (parity; empty 5-call floor 14.2 ns median), `capi_sum_encode` 0.24× (its 3 empty exported calls alone cost 9.7 ns median / 8.5 ns min, above the ~2.7 ns inlined reference), large frame lanes 0.94–1.01× (one copy at the raw `memcpy` floor: 2047 ns / 49.0 µs median; angrpc 2205–2241 ns / 49.4–50.5 µs). Full ABI/H2 baselines improved substantially (unary call 1.72 µs, stream batch 36.7 µs, large64k call 3.13 µs, metadata 280 ns, status/details 281 ns, H2 unary 27.4 µs, H2 64 KiB echo 398 µs) with all ABI/H2 test suites passing; raw samples are in `results/round8/` (`results/baseline_r8/` holds the pre-change 3 × 5 baseline). **Phase 2** (30% above HttpArena gRPC leaders) was **not measured**.
 
 ## Documentation
 
@@ -235,7 +238,7 @@ Notes on interpretation:
 
 ## Status
 
-Pre-1.0 and under active development. The protobuf codec, schema loader, gRPC framing/status/metadata/call state machines, full C ABI, transport-neutral HTTP/2 adapter, and differential suites pass on Linux x86_64 with the pinned AnLang toolchain snapshot. Known limitations: protobuf C++/Python oracle and `protoc` are external development dependencies; the test/sample anhttp2 adapter is h2c-only (TLS/event loop outside the core library; the test harness adds an OpenSSL TLS 1.3 pump and a `--tls` socket server checked by curl HTTPS) and no independent gRPC peer is installed for gRPC-to-gRPC interop; retries/interceptors/load balancing/health/reflection/generated stubs are out of scope; small-message and streaming performance targets are met, while large-payload encode is copy-bandwidth-bound, framing decode is 0.51× of a trivial unchecked reference (2.1× faster than the fair validated reference), and several C ABI small-call/large-copy ratios stay below 1.0× due to export-boundary and validated-buffer semantics (detailed in `docs/BENCHMARKS.md`).
+Pre-1.0 and under active development. The protobuf codec, schema loader, gRPC framing/status/metadata/call state machines, full C ABI, transport-neutral HTTP/2 adapter, and differential suites pass on Linux x86_64 with the pinned AnLang toolchain snapshot. Known limitations: protobuf C++/Python oracle and `protoc` are external development dependencies; the test/sample anhttp2 adapter is h2c-only (TLS/event loop outside the core library; the test harness adds an OpenSSL TLS 1.3 pump and a `--tls` socket server checked by curl HTTPS) and no independent gRPC peer is installed for gRPC-to-gRPC interop; retries/interceptors/load balancing/health/reflection/generated stubs are out of scope; small-message, streaming and `framing_encode` reference targets are met; large-payload encode is copy-bandwidth-bound (one mandatory copy at the host `memcpy` floor), framing decode is 0.47× of a trivial unchecked reference but faster than the fair validated reference, and C ABI small-call/large-copy lanes are bounded by export-call floors and one mandatory copy (details and raw evidence in `docs/BENCHMARKS.md` and `results/round8/`).
 
 ## License
 

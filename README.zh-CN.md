@@ -199,22 +199,25 @@ angrpc_frame_encode(reply_msg, rn, ANGRPC_DEFAULT_MAX_MESSAGE, reply, sizeof rep
 <!-- BENCH_TABLE_START -->
 | entry | iters | libprotobuf C++ (ns) | angrpc native (ns) | angrpc baseline (ns) | C++/angrpc native | C++/angrpc baseline |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| sumreq_decode | 200000 | 26.7 / 21.9 | 13.6 / 11.3 | 13.7 / 12.0 | 1.97x | 1.95x |
-| sumreq_encode | 200000 | 11.3 / 9.4 | 5.2 / 4.5 | 5.2 / 4.5 | 2.19x | 2.17x |
-| sumreply_decode | 200000 | 20.7 / 18.0 | 8.2 / 7.0 | 8.5 / 7.2 | 2.51x | 2.44x |
-| sumreply_encode | 200000 | 10.7 / 8.6 | 3.6 / 3.1 | 3.7 / 3.2 | 2.93x | 2.85x |
-| large64k_encode | 300 | 1864.5 / 1570.4 | 1802.7 / 1545.5 | 1814.0 / 1569.1 | 1.03x | 1.03x |
-| large64k_decode | 300 | 1918.7 / 1624.7 | 99.5 / 85.3 | 102.7 / 90.7 | 19.29x | 18.68x |
-| large1m_encode | 30 | 40938.8 / 33190.9 | 39644.4 / 32635.2 | 39965.8 / 33377.9 | 1.03x | 1.02x |
-| large1m_decode | 30 | 37855.1 / 31564.6 | 123.5 / 94.4 | 124.9 / 104.9 | 306.52x | 303.16x |
-| framing_encode | 500000 | 1.8 / 1.6 | 1.4 / 1.1 | 1.4 / 1.2 | 1.31x | 1.30x |
-| framing_decode | 500000 | 0.4 / 0.3 | 0.8 / 0.7 | 1.0 / 0.9 | 0.50x | 0.42x |
-| unary_pb_frame | 100000 | 41.9 / 35.1 | - | - | - | - |
-| stream_100_messages | 1000 | 3049.9 / 2575.9 | 1793.2 / 1481.5 | 1774.4 / 1523.6 | 1.70x | 1.72x |
-| framing_stream_parse | 500000 | - | 18.9 / 15.9 | 17.3 / 15.0 | - | - |
-| unary_roundtrip | 100000 | - | 175.5 / 149.6 | 178.8 / 159.3 | - | - |
-| timeout_parse | 500000 | - | 4.2 / 3.5 | 3.6 / 3.2 | - | - |
-| status_parse | 200000 | - | 10.1 / 8.6 | 10.0 / 8.9 | - | - |
+| sumreq_decode | 200000 | 33.3 / 27.9 | 16.2 / 14.2 | 16.3 / 15.2 | 2.05x | 2.04x |
+| sumreq_encode | 200000 | 13.4 / 11.8 | 6.5 / 5.5 | 9.3 / 8.1 | 2.07x | 1.44x |
+| sumreply_decode | 200000 | 25.8 / 21.8 | 9.7 / 8.5 | 9.9 / 8.9 | 2.67x | 2.61x |
+| sumreply_encode | 200000 | 12.0 / 10.4 | 4.7 / 3.9 | 4.5 / 3.9 | 2.55x | 2.68x |
+| large64k_encode | 300 | 2232.9 / 1977.3 | 2099.4 / 1910.0 | 2119.9 / 1920.6 | 1.06x | 1.05x |
+| large64k_decode | 300 | 2280.5 / 2030.9 | 117.3 / 105.6 | 128.7 / 108.9 | 19.45x | 17.72x |
+| large1m_encode | 30 | 50816.7 / 41116.1 | 50907.6 / 42461.0 | 50330.5 / 42343.6 | 1.00x | 1.01x |
+| large1m_decode | 30 | 49764.3 / 42089.8 | 188.8 / 128.3 | 183.8 / 134.1 | 263.54x | 270.75x |
+| framing_encode | 500000 | 2.1 / 1.9 | 1.7 / 1.4 | 1.6 / 1.4 | 1.29x | 1.31x |
+| framing_decode | 500000 | 0.5 / 0.4 | 1.0 / 0.8 | 1.1 / 1.0 | 0.47x | 0.44x |
+| framing_decode_checked | 500000 | 1.5 / 1.3 | - | - | - | - |
+| raw_memcpy_64k | 2000 | 2222.5 / 2008.7 | - | - | - | - |
+| raw_memcpy_1m | 200 | 51127.2 / 41514.8 | - | - | - | - |
+| unary_pb_frame | 100000 | 49.4 / 43.8 | - | - | - | - |
+| stream_100_messages | 1000 | 3587.5 / 3067.0 | 2062.8 / 1773.3 | 2140.6 / 1891.0 | 1.74x | 1.68x |
+| framing_stream_parse | 500000 | - | 21.1 / 18.3 | 20.3 / 17.7 | - | - |
+| unary_roundtrip | 100000 | - | 133.9 / 118.9 | 135.0 / 122.8 | - | - |
+| timeout_parse | 500000 | - | 4.9 / 4.3 | 4.1 / 3.8 | - | - |
+| status_parse | 200000 | - | 9.8 / 8.4 | 9.6 / 8.4 | - | - |
 <!-- BENCH_TABLE_END -->
 
 解读：
@@ -223,7 +226,7 @@ angrpc_frame_encode(reply_msg, rn, ANGRPC_DEFAULT_MAX_MESSAGE, reply, sizeof rep
 - `framing_encode` 将 angrpc 小帧编码快路径（`grpc_frame_encode_to_buffer`，两次 `store_u32_le` 写入）与极简的 5 字节头 + `memcpy` C++ 参考实现比较（不是 libprotobuf API）。
 - `framing_decode` 将无状态单帧 `grpc_frame_peek`（边界/标志/长度校验、打包返回、不分配事件记录）与同样的极简 5 字节头读取比较。`framing_stream_parse`（仅 angrpc）保留原 `grpc_message_frames` + 事件访问负载，用于前后对照。
 - `unary_pb_frame`（C++）只做成帧 + protobuf 解析/序列化；`unary_roundtrip`（angrpc）还包含请求头校验、帧事件生成、状态 trailers 解析，两行并不等价。
-- **第七轮性能：**共享主机（load 约 7.5–8.4）下 3 × 9 轮交替测量。小消息 protobuf 解码/编码为 libprotobuf C++ 的 2.00–2.72×，100 消息流 1.63×，framing 编码 1.35×；`framing_decode` 相对无校验极简参考为 0.51×（0.4 ns），但相对新增公平校验参考 `framing_decode_checked` 快 **2.1×**（1.9 ns），Ir 仍为 14.5/op；`large64k_encode` 1.05× / `large1m_encode` 1.04× 处于同尺寸裸 `memcpy` 地板（2072 ns / 45.4 µs），是复制带宽物理上限。C ABI：`capi_varint_roundtrip` 1.38×（达成）；`capi_sum_encode` 0.25× 与 `capi_sum_roundtrip` 0.93×（空导出调用地板 7.78 ns / 10.52 ns 最小值已超过或占用参考预算）；大帧 0.80–0.93×（裸复制地板）。全量 ABI/H2 基线与原始样本见 `docs/BENCHMARKS.md` 和 `results/final/`。**第二阶段**（超过 HttpArena gRPC 榜首 30%）**未测**。
+- **第八轮性能：**共享主机（load 约 11–12；绝对值偏高，比值/最小值与 Ir 更稳定）下 3 × 15 轮交替测量。小消息 protobuf 解码/编码为 libprotobuf C++ 的 2.05–2.67×，100 消息流 1.74×，framing 编码 1.29×（最小值比 1.36×）；`framing_decode` 相对无校验极简参考为 0.47×，但相对公平校验参考 `framing_decode_checked` 快 **1.5×**（1.5/1.3 ns 对 1.0/0.8 ns，最小值 1.6×）；`large64k_encode` 1.06× / `large1m_encode` 1.00× 处于同尺寸裸 `memcpy` 地板（2222.5 ns / 51.1 µs），一次必须的载荷复制，callgrind 中编码 99% 时间在复制例程，libprotobuf 97% 在 glibc memcpy。C ABI：`capi_varint_roundtrip` 1.42×，`capi_sum_roundtrip` 1.00×（持平；5 个空导出调用地板 14.2 ns 中位），`capi_sum_encode` 0.24×（3 个空导出调用本身即 9.7 ns 中位 / 8.5 ns 最小，高于内联参考约 2.7 ns），大帧 0.94–1.01×（一次复制，裸 `memcpy` 地板 2047 ns / 49.0 µs；angrpc 2205–2241 ns / 49.4–50.5 µs）。全量 ABI/H2 基线显著改善（unary 调用 1.72 µs、流批量 36.7 µs、64 KiB 调用发送 3.13 µs、metadata 280 ns、status/details 281 ns、H2 unary 27.4 µs、H2 64 KiB echo 398 µs），全部 ABI/H2 测试通过；原始样本见 `results/round8/`（`results/baseline_r8/` 为改动前 3 × 5 基线）。**第二阶段**（超过 HttpArena gRPC 榜首 30%）**未测**。
 
 ## 文档
 
@@ -235,7 +238,7 @@ angrpc_frame_encode(reply_msg, rn, ANGRPC_DEFAULT_MAX_MESSAGE, reply, sizeof rep
 
 ## 状态
 
-Pre-1.0，活跃开发中。protobuf 编解码、schema 加载、gRPC 成帧/状态/元数据/调用状态机、全量 C ABI、传输无关 HTTP/2 适配层及对拍套件已在 Linux x86_64 与固定 AnLang 工具链快照下通过。已知限制：protobuf C++/Python oracle 与 `protoc` 为外部开发依赖；测试/示例 anhttp2 适配层仅 h2c（TLS 与事件循环在核心库外；测试 harness 另含 OpenSSL TLS 1.3 pump 与 `--tls` socket 服务端，由 curl HTTPS 校验），且本机无独立 gRPC 对端，不宣称 gRPC 对 gRPC 互操作；重试/拦截器/负载均衡/health/reflection/生成 stub 不在范围内；小消息与流式性能目标达成，大载荷编码受复制带宽限制，framing 解码为无校验极简参考的 0.51×（相对公平校验参考快 2.1×），若干 C ABI 小调用/大复制比值仍低于 1.0×（导出边界与带校验缓冲语义所致，详见 `docs/BENCHMARKS.md`）。
+Pre-1.0，活跃开发中。protobuf 编解码、schema 加载、gRPC 成帧/状态/元数据/调用状态机、全量 C ABI、传输无关 HTTP/2 适配层及对拍套件已在 Linux x86_64 与固定 AnLang 工具链快照下通过。已知限制：protobuf C++/Python oracle 与 `protoc` 为外部开发依赖；测试/示例 anhttp2 适配层仅 h2c（TLS 与事件循环在核心库外；测试 harness 另含 OpenSSL TLS 1.3 pump 与 `--tls` socket 服务端，由 curl HTTPS 校验），且本机无独立 gRPC 对端，不宣称 gRPC 对 gRPC 互操作；重试/拦截器/负载均衡/health/reflection/生成 stub 不在范围内；小消息、流式与 framing 编码参考目标达成；大载荷编码受复制带宽限制（一次必须复制，位于主机 `memcpy` 地板），framing 解码为无校验极简参考的 0.47× 但快于公平校验参考，C ABI 小调用/大复制受导出调用地板与一次必须复制限制（详见 `docs/BENCHMARKS.md` 与 `results/round8/`）。
 
 ## 许可
 

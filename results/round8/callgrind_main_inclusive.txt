@@ -1,0 +1,47 @@
+--------------------------------------------------------------------------------
+Profile data file '/tmp/cg_r8_main.out' (creator: callgrind-3.22.0)
+--------------------------------------------------------------------------------
+I1 cache: 
+D1 cache: 
+LL cache: 
+Timerange: Basic block 0 - 141594105
+Trigger: Program termination
+Profiled target:  ./build/bench_angrpc (PID 191541, part 1)
+Events recorded:  Ir
+Events shown:     Ir
+Event sort order: Ir
+Thresholds:       99
+Include dirs:     
+User annotated:   
+Auto-annotation:  on
+
+--------------------------------------------------------------------------------
+Ir                   
+--------------------------------------------------------------------------------
+567,476,067 (100.0%)  PROGRAM TOTALS
+
+--------------------------------------------------------------------------------
+Ir                    file:function
+--------------------------------------------------------------------------------
+567,476,067 (100.0%)  ???:0x000000000001f540 [/usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2]
+567,295,035 (99.97%)  ???:(below main) [/home/zwy/projects/angrpc-opt2/build/bench_angrpc]
+567,295,023 (99.97%)  ./csu/../csu/libc-start.c:__libc_start_main@@GLIBC_2.34 [/usr/lib/x86_64-linux-gnu/libc.so.6]
+567,294,853 (99.97%)  ./csu/../sysdeps/nptl/libc_start_call_main.h:(below main) [/usr/lib/x86_64-linux-gnu/libc.so.6]
+567,292,844 (99.97%)  ???:main [/home/zwy/projects/angrpc-opt2/build/bench_angrpc]
+119,619,105 (21.08%)  ???:angrpc__grpc_frame__grpc_message_frames [/home/zwy/projects/angrpc-opt2/build/bench_angrpc]
+ 82,209,763 (14.49%)  ???:angrpc__grpc_headers__grpc_request_headers_validate [/home/zwy/projects/angrpc-opt2/build/bench_angrpc]
+ 44,297,500 ( 7.81%)  ???:angrpc__grpc_status__grpc_status_parse [/home/zwy/projects/angrpc-opt2/build/bench_angrpc]
+ 32,180,426 ( 5.67%)  ???:bench_large [/home/zwy/projects/angrpc-opt2/build/bench_angrpc]
+ 30,986,079 ( 5.46%)  ???:angrpc__pb__pb_set_i64 [/home/zwy/projects/angrpc-opt2/build/bench_angrpc]
+ 30,890,301 ( 5.44%)  ???:angrpc__pb__pb_encode_buffer_general [/home/zwy/projects/angrpc-opt2/build/bench_angrpc]
+ 30,248,256 ( 5.33%)  ./string/../sysdeps/x86_64/multiarch/memmove-vec-unaligned-erms.S:__memcpy_avx_unaligned_erms [/usr/lib/x86_64-linux-gnu/libc.so.6]
+ 21,152,867 ( 3.73%)  ???:angrpc__grpc_frame__grpc_events_clear [/home/zwy/projects/angrpc-opt2/build/bench_angrpc]
+  5,633,488 ( 0.99%)  ???:angrpc__pb__pb_remove_at [/home/zwy/projects/angrpc-opt2/build/bench_angrpc]
+
+--------------------------------------------------------------------------------
+The following files chosen for auto-annotation could not be found:
+--------------------------------------------------------------------------------
+  ./csu/../csu/libc-start.c
+  ./csu/../sysdeps/nptl/libc_start_call_main.h
+  ./string/../sysdeps/x86_64/multiarch/memmove-vec-unaligned-erms.S
+

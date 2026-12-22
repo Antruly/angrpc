@@ -9,6 +9,32 @@ Entries are generated from conventional commit subjects.
 
 ### Changed
 
+- Performance (Round 8): validation, C ABI and call-state pass. Metadata/header
+  validation uses unchecked 32-bit metadata reads, 8/4/2-byte string compares,
+  known-name dispatch and SWAR case-insensitive checks (`grpc_request_headers_validate`
+  Ir 177.6M→82.2M, per-call 1775→822); Base64 validation uses SIMD and decode
+  processes 4-character groups; `grpc_message_unescape` has a no-`%` fast path;
+  call/parser vectors initialize with batched zero fill and event records use
+  packed appends; the final status code is cached at completion. C ABI: 32-byte
+  destination-aligned 1 KiB vector `raw_copy_big` (large frame lanes
+  0.80–0.93×→0.94–1.01× vs minimal C reference), direct `angrpc_meta_add`/
+  `serialize`, direct identity `angrpc_call_send_message` (eliminates three
+  intermediate copies/allocations), and raw-pointer status/message/details
+  decoding with a 64-byte scratch buffer and grouped Base64 decoder
+  (`cabi_status_details` lane 376.3M→171.9M Ir). Flat protobuf encoding stores
+  small string fields directly and copies large payloads unchecked. Round 8
+  results (3 × 15, shared-host load ~11–12): main small protobuf 2.05–2.67×,
+  stream 1.74×, framing encode 1.29×, large encode 1.06×/1.00× at the raw
+  `memcpy` floor (2222 ns/51.1 µs); `framing_decode` 0.47× vs trivial unchecked
+  reference but 1.5× faster than fair `framing_decode_checked`; C ABI
+  `capi_sum_roundtrip` 0.93×→1.00×, `capi_varint_roundtrip` 1.42×,
+  `capi_sum_encode` 0.24× (3-call export floor 9.7 ns > inlined reference);
+  full bench: call unary 2.81→1.72 µs, stream 48.0→36.7 µs, large64k call
+  64.2→3.13 µs, metadata 927→280 ns, status/details 1.79→0.28 µs, H2 64 KiB
+  echo 630→398 µs. All suites pass unchanged (5225/0 pb, 962 grpc, 424+96 and
+  211+90 C ABI, 643+36 H2/curl); raw TSV/JSON/CSV and callgrind outputs are in
+  `results/round8/` (`results/baseline_r8/` has the pre-change 3 × 5 baseline);
+  `docs/BENCHMARKS.md`, `docs/C_API.md`, README/README.zh-CN updated.
 - Performance (Round 7): `src/capi.anl` hot-path pass — recursive non-inlined
   256-byte-unrolled `raw_copy_big` / `copy_finish` tail helpers, unrolled small
   `raw_copy`, reordered/combined field getter and `field_put_varint` validation,

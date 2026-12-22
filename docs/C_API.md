@@ -322,77 +322,91 @@ unary, 1 server-streaming, 2 client-streaming, 3 bidi) returns an opaque
 ## Microbenchmark (local C ABI vs minimal C reference)
 
 `make bench-capi` runs `build/bench_capi` (clang 18, `-O3 -march=native`,
-`taskset -c 0`, 5 repeats, samples converted to ns/op; 1,000,000 iterations for
-small entries, 5,000 for 64 KiB, 300 for 1 MiB). The reference is a local
-minimal C helper implementing the same wire contract in the libuvcpp style
-(not a compiled libuvcpp build), and this is **not** an HttpArena or HTTP/2
-result. Ratio is reference / angrpc (<1 means angrpc is slower).
+`taskset -c 0`, 3 × 15 alternating rounds = 45 samples/entry, samples converted
+to ns/op; 1,000,000 iterations for small entries, 5,000 for 64 KiB, 300 for
+1 MiB). The reference is a local minimal C helper implementing the same wire
+contract in the libuvcpp style (not a compiled libuvcpp build), and this is
+**not** an HttpArena or HTTP/2 result. Ratio is reference / angrpc (<1 means
+angrpc is slower).
+
+Latest run (Round 8): 3 × 15 = 45 samples/entry, `taskset -c 0`, host load
+`11.06 11.22 10.96` before / `11.27 11.26 10.98` after:
 
 | Entry | iters | median ns/op | min ns/op | ref/angrpc |
 | --- | ---: | ---: | ---: | ---: |
-| `capi_sum_encode` (two `put_int32` + `frame_encode`) | 1,000,000 | 10.92 | 9.73 | 0.25x |
-| `capi_sum_roundtrip` (unary parse + two get + reply put/encode) | 1,000,000 | 25.70 | 22.16 | 0.93x |
-| `capi_frame_encode_large_64k` | 5,000 | 2298.14 | 1987.16 | 0.85x |
-| `capi_frame_decode_large_64k` | 5,000 | 2298.50 | 1983.16 | 0.80x |
-| `capi_frame_encode_large_1m` | 300 | 45017.63 | 39755.44 | 0.93x |
-| `capi_frame_decode_large_1m` | 300 | 43610.97 | 38102.90 | 0.93x |
-| `capi_varint_roundtrip` | 1,000,000 | 11.16 | 10.29 | 1.38x |
+| `capi_sum_encode` (two `put_int32` + `frame_encode`) | 1,000,000 | 12.51 | 10.99 | 0.24x |
+| `capi_sum_roundtrip` (unary parse + two get + reply put/encode) | 1,000,000 | 27.81 | 23.60 | 1.00x |
+| `capi_frame_encode_large_64k` | 5,000 | 2241.38 | 2068.64 | 0.97x |
+| `capi_frame_decode_large_64k` | 5,000 | 2204.85 | 1955.00 | 0.94x |
+| `capi_frame_encode_large_1m` | 300 | 50494.90 | 42459.49 | 0.99x |
+| `capi_frame_decode_large_1m` | 300 | 49412.04 | 40661.65 | 1.01x |
+| `capi_varint_roundtrip` | 1,000,000 | 12.90 | 10.92 | 1.42x |
 
 Diagnostic floor lanes (`build/libbench_callfloor.so` + same-size memcpy):
 
 | lane | iters | median ns/op | min ns/op | meaning |
 | --- | ---: | ---: | ---: | --- |
-| `raw_memcpy_large_64k` | 5,000 | 1809.74 | 1605.53 | glibc memcpy floor |
-| `raw_memcpy_large_1m` | 300 | 39324.43 | 34408.65 | glibc memcpy floor |
-| `floor_sum_encode` | 1,000,000 | 8.48 | 7.78 | 3 empty exported calls |
-| `floor_sum_roundtrip` | 1,000,000 | 12.18 | 10.52 | 5 empty exported calls |
-| `floor_varint_roundtrip` | 1,000,000 | 4.63 | 4.08 | 2 empty exported calls |
+| `raw_memcpy_large_64k` | 5,000 | 2047.23 | 1818.88 | glibc memcpy floor |
+| `raw_memcpy_large_1m` | 300 | 48968.77 | 41609.72 | glibc memcpy floor |
+| `floor_sum_encode` | 1,000,000 | 9.69 | 8.49 | 3 empty exported calls |
+| `floor_sum_roundtrip` | 1,000,000 | 14.23 | 12.58 | 5 empty exported calls |
+| `floor_varint_roundtrip` | 1,000,000 | 5.35 | 4.60 | 2 empty exported calls |
 
-Latest run: 3 × 9 = 27 samples/entry, `taskset -c 0`, host load
-`7.45 8.14 8.42` before / `7.81 8.20 8.44` after. Round 7 optimizations in
-`src/capi.anl`: split the 256-byte-unrolled big copy out of small callers via
-recursive `raw_copy_big`/`copy_finish`, unrolled small `raw_copy` byte cases,
-reordered/combined getter and `field_put_varint` validation, unrolled
-`raw_varint_get` for 8+ byte and short inputs, added a packed 8-byte
-`varint_put` fast path for 7/8-byte varints on aligned buffers (continuation
-mask corrected and covered by exact-cap/unaligned/NUL tests), and replaced the
-quick field scanner with a packed sentinel result and 4-byte unrolled loop.
-Round 6 -> Round 7 medians: sum encode 13.9 -> 10.9 ns, sum roundtrip 30.2 ->
-25.7 ns, varint roundtrip 18.1 -> 11.2 ns (0.81 -> 1.38x, target met), large
-64 KiB encode 2252 -> 2298 ns / decode 1877 -> 2299 ns (high-load run; min
-1987/1983), 1 MiB encode 45177 -> 45018 / decode 39693 -> 43611.
+Round 8 optimizations in `src/capi.anl`: destination-aligned (32-byte) bulk
+copies in `raw_copy_big` with 1 KiB vector chunks; direct raw metadata/status
+parsing for the status C ABI (local 64-byte scratch decode + grouped base64
+decoding, streaming percent-unescape to caller output, protobuf status parse on
+the raw buffer) instead of materialising strings and rerunning full status
+parsing; direct `angrpc_meta_add` appends and `angrpc_meta_serialize` via
+`bytes.copy_to_raw`; direct identity-frame `angrpc_call_send_message`;
+small-header/small-copy fast paths in `angrpc_frame_encode`/`raw_copy`;
+packed 8-byte parser initialization and batched event record appends in
+`grpc_call`/`grpc_frame`. Compared with Round 7: `capi_sum_roundtrip`
+0.93x→1.00x (25.7→27.8 ns median under higher host load; 23.6 ns min),
+`capi_varint_roundtrip` 1.38x→1.42x, 64 KiB encode 0.85x→0.97x, 64 KiB
+decode 0.80x→0.94x, 1 MiB encode 0.93x→0.99x, 1 MiB decode 0.93x→1.01x.
+Callgrind on the final `build/bench_capi` (2.537 G Ir total) gives
+`field_get_int32` 58.0 Ir/op (C reference 152.0), `field_put_int32` 24.0,
+`parse_unary_body` 55.0, `frame_encode` 53.6 average Ir per call, and
+`raw_copy_big` 93.8M Ir total for the large copies.
 
 Remaining gaps and root causes:
 
-- **Small C ABI calls (0.25–0.93x, except varint 1.38x).** The minimal C
+- **Small C ABI calls (0.24–1.00x, except varint 1.42x).** The minimal C
   reference inlines every operation into the benchmark loop with no
   error/buffer checks (~2.7 ns for two field puts plus frame encode; ~24 ns for
   the roundtrip). Every angrpc call crosses a shared-library export boundary
   and enforces the two-stage buffer contract. The empty-call floor lanes show
-  3 exported calls cost 7.78 ns min / 8.48 ns median and 5 exported calls cost
-  10.52 ns min / 12.18 ns median before any validation/copy, so
-  `capi_sum_encode` cannot reach 1.3x at all; `capi_sum_roundtrip` remains
-  0.93x with 22.16 ns min (floor 10.52 ns + validated scans/put/frame).
-  Callgrind on the final `build/bench_capi` gives `field_get_int32` 58.0 Ir/op
-  (C reference 152.0), `field_put_int32` 24.0, `parse_unary_body` 56.0,
-  `varint_get` 87.8, `varint_put` 72.8, and `frame_encode` 56.5 average Ir per
-  call (2.0M small calls dominate).
-- **Large encode/decode (0.80–0.93x).** Both sides perform one memory copy;
-  same-size raw `memcpy` minima are 1605.5 ns (64 KiB) and 34408.7 ns
-  (1 MiB), while angrpc's recursive 256-byte-unrolled copy gives 1987/38103 ns
-  minima. Reaching 1.3x would require a copy faster than raw `memcpy`.
+  3 exported calls cost 8.49 ns min / 9.69 ns median and 5 exported calls cost
+  12.58 ns min / 14.23 ns median before any validation/copy, so
+  `capi_sum_encode` cannot reach the inlined reference at all;
+  `capi_sum_roundtrip` is at parity (1.00x) with 23.60 ns min (floor 12.58 ns
+  + validated scans/put/frame).
+- **Large encode/decode (0.94–1.01x).** Both sides perform one memory copy;
+  same-size raw aligned `memcpy` medians are 2047.2 ns (64 KiB) and 48.97 µs
+  (1 MiB), while angrpc's destination-aligned vector copy measures 2204.9 /
+  2241.4 ns (64 KiB decode/encode) and 49.41 / 50.49 µs (1 MiB decode/encode).
+  The residual ~5% on 64 KiB is the 5-byte buffer offset (source and
+  destination cannot both be 32-byte aligned, so half of the 32-byte loads
+  cross cache lines) plus validated frame-header checks; the 1 MiB floor is
+  memory-bandwidth bound. Reaching 1.3x would require a copy faster than raw
+  `memcpy`, which the AnLang snapshot does not provide (no raw `memcpy`
+  primitive; the existing `llvm.memmove` bridge requires a `bytes` handle).
 - **Full ABI / H2 benchmarks.** `make bench-full` (`tests/bench/bench_full.cpp`
   + `run_full_bench.py`) reports absolute/internal baselines (no independent
-  gRPC implementation installed): 3 × 9 runs give `cabi_call_unary` 2.81 µs/op
-  (356k calls/s), `cabi_stream_100` 48.0 µs/100-msg batch, `cabi_large64k`
-  64.2 µs, gzip compress/decompress 4 KiB 58.4 µs / 7.34 µs, metadata
-  build+validate 927 ns, cancel 951 ns, deadline 1.00 µs, status/details
-  1.79 µs; in-memory libanhttp2 pair: `h2_unary_echo` 26.0 µs/op (38.5k RPS),
-  `h2_stream_10` 33.5 µs/call, `h2_large64k_echo` 630 µs, `h2_multiplex_8`
-  163 µs/batch (6.1k batches/s, ~49k calls/s), `h2_ping` 1.59 µs. Internal
-  same-host ratios: H2 unary / direct C ABI unary 9.27×, H2 64 KiB echo /
-  C ABI 64 KiB send 9.81×. Callgrind inclusive Ir/op is documented in
-  `docs/BENCHMARKS.md`; raw samples are under `results/final/`.
+  gRPC implementation installed): Round 8 3 × 15 medians are `cabi_call_unary`
+  1.72 µs/op (581k calls/s), `cabi_stream_100` 36.7 µs/100-msg batch,
+  `cabi_large64k` 3.13 µs, gzip compress/decompress 4 KiB 67.7 µs / 8.46 µs,
+  metadata build+validate 280 ns, cancel 643 ns, deadline 686 ns,
+  status/details 281 ns; in-memory libanhttp2 pair: `h2_unary_echo` 27.4 µs/op
+  (36.5k RPS), `h2_stream_10` 30.5 µs/call, `h2_large64k_echo` 398 µs,
+  `h2_multiplex_8` 169 µs/batch (5.9k batches/s, ~47k calls/s), `h2_ping`
+  1.73 µs. Round 7 → Round 8 medians: call unary 2.81→1.72 µs, stream
+  48.0→36.7 µs, large64k 64.2→3.13 µs, metadata 927→280 ns, cancel
+  951→643 ns, deadline 1.00→0.69 µs, status/details 1.79→0.28 µs, H2 64 KiB
+  echo 630→398 µs. Callgrind inclusive Ir total fell 3.70 G → 2.41 G;
+  `cabi_status_details` 50k-op lane 376.3M → 171.9M Ir. Raw samples are in
+  `results/round8/`.
 
 ## Limitations
 
@@ -415,10 +429,12 @@ Remaining gaps and root causes:
   distinguish overflow from corrupt input; outputs above that retry ceiling are
   safely rejected but may report `ANGRPC_ERR_INVALID` instead of
   `ANGRPC_ERR_TOO_LARGE`.
-- Escaping/timeout/status/header/metadata validation functions copy inputs into
-  AnLang runtime `bytes`/`string` values internally, so they allocate; only
-  the frame/field/varint/UTF-8 paths are allocation-free aside from optional
-  metadata builder handles.
+- Escaping/timeout/header/metadata validation and large-details fallback paths
+  copy inputs into AnLang runtime `bytes`/`string` values internally, so they
+  allocate; frame/field/varint/UTF-8 paths and the C ABI status
+  parse/message/details fast paths for small decoded payloads work directly on
+  caller pointers without allocation (aside from optional metadata builder
+  handles).
 - The optional `bench-capi` comparison uses a local minimal C reference rather
   than a compiled libuvcpp library; no HttpArena/libuvcpp integration is
   included in this repository.

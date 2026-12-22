@@ -1,0 +1,24 @@
+clang -std=c11 -O3 -march=native -Iinclude tests/bench/bench_capi.c \
+	-Lbuild -langrpc -lbench_callfloor -Wl,-rpath,'$ORIGIN' -o build/bench_capi
+ulimit -S -v 2000000 2>/dev/null || true; timeout 120 /usr/bin/python3.12 tests/bench/bench_capi.py
+Runs: 3 x 15 = 45 samples/entry, median / min ns per op (taskset -c 0); host load before 11.06 11.22 10.96 12/3669 193550 / after 11.27 11.26 10.98 11/3665 193953; angrpc C ABI vs minimal C reference
+
+| entry | iters | median ns/op | min ns/op | ref/angrpc |
+| --- | ---: | ---: | ---: | ---: |
+| capi_sum_encode | 1000000 | 12.51 | 10.99 | 0.24x |
+| capi_sum_roundtrip | 1000000 | 27.81 | 23.60 | 1.00x |
+| capi_frame_encode_large_64k | 5000 | 2241.38 | 2068.64 | 0.97x |
+| capi_frame_decode_large_64k | 5000 | 2204.85 | 1955.00 | 0.94x |
+| capi_frame_encode_large_1m | 300 | 50494.90 | 42459.49 | 0.99x |
+| capi_frame_decode_large_1m | 300 | 49412.04 | 40661.65 | 1.01x |
+| capi_varint_roundtrip | 1000000 | 12.90 | 10.92 | 1.42x |
+
+Diagnostic floor lanes (no reference ratio):
+
+| lane | iters | median ns/op | min ns/op | meaning |
+| --- | ---: | ---: | ---: | --- |
+| raw_memcpy_large_64k | 5000 | 2047.23 | 1818.88 | copy floor 64 KiB memcpy |
+| raw_memcpy_large_1m | 300 | 48968.77 | 41609.72 | copy floor 1 MiB memcpy |
+| floor_sum_encode | 1000000 | 9.69 | 8.49 | 3 empty exported calls (put,put,frame) |
+| floor_sum_roundtrip | 1000000 | 14.23 | 12.58 | 5 empty exported calls (parse,get,get,put,frame) |
+| floor_varint_roundtrip | 1000000 | 5.35 | 4.60 | 2 empty exported calls (put,get) |

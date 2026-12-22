@@ -1,0 +1,29 @@
+clang++ -O2 -std=c++17 -fPIC -shared -Iinclude -I/home/zwy/projects/anhttp2/include src/transport/angrpc_transport.cpp src/transport/angrpc_grpc_h2.cpp \
+	-Lbuild -langrpc -L/home/zwy/projects/anhttp2/build -lanhttp2 \
+	-Wl,-rpath,'$ORIGIN:/home/zwy/projects/anhttp2/build' -o build/libangrpc_transport.so
+clang++ -O3 -march=native -std=c++17 -Iinclude tests/bench/bench_full.cpp \
+	-Lbuild -langrpc_transport -langrpc -Wl,-rpath,'$ORIGIN' -o build/bench_full
+ulimit -S -v 2000000 2>/dev/null || true; timeout 300 /usr/bin/python3.12 tests/bench/run_full_bench.py
+Runs: 3 x 5 alternating passes = 15 samples/entry; taskset -c 0; host load before 12.77 9.94 8.44 13/3644 122400 / after 12.73 10.03 8.48 17/3650 122616
+
+| entry | iters | median ns/op | min ns/op | ops/s (median) | notes |
+| --- | ---: | ---: | ---: | ---: | --- |
+| cabi_call_unary | 20000 | 3873.2 | 3396.4 | 258182 | C ABI client+server unary call handles, no transport |
+| cabi_stream_100 | 500 | 68176.8 | 57619.2 | 14668 | bidi call handles, 100 messages each way per op |
+| cabi_large64k | 300 | 82707.7 | 73436.1 | 12091 | 64 KiB call send_message encode (identity) |
+| cabi_compress_gzip_4k | 2000 | 80280.8 | 73326.9 | 12456 | zlib gzip compress 4 KiB via C ABI |
+| cabi_decompress_gzip_4k | 10000 | 9909.7 | 9133.7 | 100911 | zlib gzip decompress 4 KiB via C ABI |
+| cabi_metadata_build_validate | 20000 | 1285.3 | 1105.0 | 778022 | meta_new/add x7/serialize/request header validate |
+| cabi_cancel | 20000 | 1268.3 | 1165.2 | 788486 | call new+begin_request+cancel+take_rst+free |
+| cabi_deadline | 20000 | 1394.1 | 1252.2 | 717290 | call new+begin_request+set_timeout+check_expired+free |
+| cabi_status_details | 50000 | 2490.1 | 2267.4 | 401587 | parse status/message/details/code from trailers meta |
+| h2_unary_echo | 2000 | 36213.3 | 32814.9 | 27614 | in-memory libanhttp2 pair unary echo round trip |
+| h2_stream_10 | 300 | 51114.0 | 42853.3 | 19564 | in-memory H2 server-streaming echo, 10 messages per call |
+| h2_large64k_echo | 60 | 786288.9 | 735528.6 | 1272 | in-memory H2 unary echo with 64 KiB message |
+| h2_multiplex_8 | 100 | 218288.4 | 191081.5 | 4581 | 8 concurrent unary calls per batched op on one H2 connection |
+| h2_ping | 2000 | 1949.3 | 1658.3 | 513000 | H2 keepalive PING -> PING ACK round trip |
+
+Internal same-host baseline ratios (not independent references):
+- H2 adapter unary / C ABI call unary: raw 9.35x, normalized 9.35x (h2_unary_echo=36213.3 ns/op, cabi_call_unary=3873.2 ns/op)
+- H2 64 KiB echo / C ABI 64 KiB send: raw 9.51x, normalized 9.51x (h2_large64k_echo=786288.9 ns/op, cabi_large64k=82707.7 ns/op)
+- H2 10-msg stream / C ABI 100-msg batch: raw 0.75x, normalized 7.50x (h2_stream_10=51114.0 ns/op, cabi_stream_100=68176.8 ns/op)
